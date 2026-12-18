@@ -14,6 +14,7 @@ Streamer.bot is the entire bus — there is no other server.
 // casing is accepted); events are delivered only to clients that subscribed, so a client that never
 // subscribed receives nothing (a common blank-overlay cause). The mock lowercases keys (since Sprint 4a).
 { "request": "Subscribe", "id": "1", "events": { "general": ["Custom"] } }
+// The two director pages also include "obs": ["StreamingStopped"] in events.
 // Streamer.bot's documented reply is flat: { "status": "ok", "id": "1", "events": {…} }
 // (no "result" wrapper). Clients treat a `status` other than "ok" as a refusal: no
 // VDO Sync, a visible status (control pill, director-min status, the overlay's offline
@@ -123,6 +124,12 @@ NOT replay after an SB restart; the sidecar re-pushes on reconnect.
       "mode": "webcam", "discordUserId": "", "pushID": "" },   // pushID optional
     …
   ],
+  "roleSlots": [                    // optional reusable webcam sources
+    { "role": "commentator", "seat": 1, "label": "John-T", "streamID": "guest123" },
+    { "role": "commentator", "seat": 2, "label": "", "streamID": "" }
+  ],
+  "roleReconnectSeconds": 3,        // optional, 0–60 whole seconds, defaults to 10
+  "roleSession": "wabc.1",          // optional director session for broadcast overrides
   "invite": { "passwordMode": "hash", "askName": true, "label": "", "push": "",
     "videoBitrate": "", "quality": "", "fps": "", "audioBitrate": "",
     "noVideo": false, "noAudio": false, "capture": "", "broadcast": false,
@@ -130,26 +137,27 @@ NOT replay after an SB restart; the sidecar re-pushes on reconnect.
   "directory": [                    // guest directory → nameplates (optional)
     { "vdoLabel": "John-T", "discordUserId": "",
       "displayName": "John the Tyrant", "auto": false,
+      "role": "guest", "broadcastRole": "commentator", "rolePushID": "guest123",
       "socials": [ { "platform": "twitch", "handle": "SampleStreamer" } ] }
   ],
   "directoryAutoAdd": true,         // auto-populate new guests (absent → true)
   "directoryIgnored": [ "vdo:lurker", "discord:200000000000000009" ],
   "alwaysOnDirector": "director-min", // optional: director-min.html is the designated director
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "rev": 1794249243633,             // per push, see "Revisions" below
   "writer": "w3f9c0a1d7b42e615"     // random per page load
 }
 ```
 
 - **Revisions: `schemaVersion`, `rev`, `writer` (`control/vdo-rev.js`).** Every
-  push a control page really sends carries `schemaVersion: 2`, a `rev` and the
+  push a control page really sends carries `schemaVersion: 3`, a `rev` and the
   page's `writer` id. `rev` is a whole number chosen when the push is sent:
   the larger of the clock (`Date.now()`), one more than the highest rev the page
   has received (its own echoes included) and one more than its own last rev; a
   push that could not be sent takes none. `writer` is random per page load and
   only breaks ties. A page that reads a `schemaVersion` higher than its own shows
-  "reload this page" and pushes nothing (pages from before this scheme do that
-  on `schemaVersion: 2`). Streamer.bot stores and replays the fields as part of
+  "reload this page" and pushes nothing. Version 3 reads version 2 and older
+  payloads with no roles. Streamer.bot stores and replays the fields as part of
   the text: the actions neither read nor change them. **What a page does with an
   incoming `vdo.state`:** its **own** push (or an older one of its own) coming
   back is an echo and is never adopted, matched by `writer` and `rev`, never by
@@ -206,7 +214,47 @@ NOT replay after an SB restart; the sidecar re-pushes on reconnect.
   action changes and nothing is re-pasted. Two docks both unticked are both
   designated: run one.
 
-- Slots bind guests by **label** (stable across rejoins); `streamID` is the
+- **Automatic role slots.** `roleSlots[]` is separate from the four numbered
+  `slots[]`. The camera and nameplate URLs accept `?role=commentator&seat=2`.
+  Roles use `^[a-z][a-z0-9-]{0,39}$`. Seat numbers run from 1 to 99 per role
+  and default to 1. Invalid, repeated or mixed selectors show nothing.
+  A role seat with a label and an empty stream ID is reserved for a reconnect.
+  The designated director assigns eligible cameras on fresh VDO polls.
+  Other editors can revoke an ineligible assignment. The waiting order and
+  reconnect timers live in memory for each director load.
+- **Reconnect window.** `roleReconnectSeconds` is a saved integer from 0 to
+  60 for all role slots. Missing or invalid values use 10. The dock and
+  director-min omit the default and preserve an explicit zero. Zero releases
+  the seat on the first roster reporting a departure. Other values count
+  from that roster, including when the setting changes during a hold.
+  The ten-second startup protection for unconfirmed feeds is independent.
+- **Disconnect notifications.** The dock and director-min request a fresh
+  `getGuestList` on the director iframe's [`view-connection` event](https://docs.vdo.ninja/guides/iframe-api-documentation/detecting-user-joins-disconnects)
+  with `value === false`. This signals that one receiving connection closed.
+  The event alone never evicts a guest, starts a hold or resets the silence
+  timer. The first check goes out immediately. Further notifications within
+  250 ms share a follow-up check. Periodic polls continue every 2.5 seconds.
+- **Release guest.** The dock sets the current occupant's `broadcastRole` to
+  `"-"` and clears the role slot's label and stream ID in the same update.
+  This also clears a reconnect reservation. The designated director requests
+  a fresh roster immediately, either on the click or when director-min sees
+  the override for a previously occupied seat. The ordinary queue handles
+  the response. No command is sent to the guest's VDO connection.
+- **Directory roles.** `role` is saved. `broadcastRole` takes precedence,
+  with `"-"` meaning no automatic seat and absence meaning inherit.
+  `rolePushID` restricts placement to a specific stream. All are optional.
+  The role matcher requires a unique, exact, trimmed VDO label. Discord
+  names and the nameplate fallback rules never grant a camera assignment.
+  A numbered webcam takes precedence over a matching automatic slot.
+- **Override lifetime.** Live overrides travel in `vdo.state` so the dock and
+  always-on director agree. `roleSession` identifies the designated tab or
+  source that claimed them. It survives a refresh via session storage.
+  The editor can hand unclaimed overrides to director-min. The designated
+  director clears overrides on stream stop or when a fresh session reads
+  a different owner's overrides. The operator can also clear them explicitly.
+  Both backup paths strip `roleSession`, `broadcastRole` and role occupants
+  on save and restore. The C# actions continue to treat the state as JSON.
+- Numbered slots bind guests by **label** (stable across rejoins); `streamID` is the
   volatile live resolution the director loop refreshes every 2.5 s.
 - **`slots[].pushID` (optional pin).** When present and non-empty, the slot follows
   only that stream (a guest's push ID is their `streamID` in the director's

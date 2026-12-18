@@ -90,6 +90,18 @@ or click **<> Code → Download ZIP** on the repo page and extract it.
    automatically (`?nameplate=0` to hide); for a freely positioned plate add
    `…/greenroom-overlay/nameplate.html?slot=1` as its own source
    (docs/THEMING.md).
+5. *(optional)* For [automatic role slots](docs/STREAMERBOT-SETUP.md#automatic-role-slots),
+   add two **Commentator** slots in the dock and use **Copy camera** on each to
+   make two OBS sources. Open each commentator in **Nameplates & Guest Directory**,
+   pick their exact VDO label and choose **Commentator** under **saved role**.
+   A matching camera fills the next free slot. Use **this show** to change a
+   role temporarily, for example to put a regular guest in the **Winner** slot.
+   Guests choose their labels. Set a **role pin** to require a fixed push ID.
+   **Reconnect window** reserves a disconnected guest's seat for 10 seconds
+   by default. Set it to **0** for a waiting guest to take over as soon as VDO
+   reports the departure.
+   **Release guest** frees the seat immediately, even while the guest is
+   connected. It sets **No auto-fill** for this show and keeps the saved role.
 
 **B — add Discord voice (roster overlay + voice-only slots):**
 1. `cd sidecar && npm install` (Node ≥ 22.12; if you start the bridge from Streamer.bot's
@@ -125,6 +137,8 @@ control/    control.html (director + slot editor + invite builder + Discord sect
             director-min.html (1×1 always-on director) · vdo-parse.js (defensive parser)
             directory-core.js (guest-directory sanitizers + the auto-add rule, shared
               by both pages so the 1×1 director auto-populates on its own)
+            role-slots.js (camera assignment and waiting order) · role-session.js
+              (broadcast overrides and backup rules)
             vdo-url.js (the vdo.ninja URL rules: password encoding, view flags; an identical
               copy lives in overlay/)
             vdo-rev.js (rev / writer stamps and echo tracking for vdo.state, shared by both pages)
@@ -148,7 +162,9 @@ There are deliberately no per-slot HTML stubs: stubs only ever served OBS
 ## Backups
 
 The dock config — room, password, slots, invite, and the **guest directory /
-nameplates** — lives only in Streamer.bot's persisted `vdo.state` global. Two ways
+nameplates** — lives in Streamer.bot's persisted `vdo.state` global. Backups
+keep saved roles, pins and role slot definitions. They omit broadcast overrides
+and the current occupants of those slots. Two ways
 to keep a file copy:
 
 - **In the control page:** the header's **Export config** / **Import config**
@@ -234,7 +250,8 @@ npm run verify:cs      # compiles the three state actions as shipped (the C# com
                        # and it also re-parses each frame the way Streamer.bot does,
                        # which is what the date-shaped guest label checks need.
 npm run mutation    # tests the tests: injects one deliberate bug at a time into a COPY of the repository and runs the suites against it
-                       # (tools/mutation/README.md). Hours for the whole list, so it is not part of verify; `-- --check` takes a second.
+                       # (tools/mutation/README.md). Allow hours for the whole list.
+node tools/mutation/run.mjs --check  # quick check that every mutation still applies
 npm run mock         # mock Streamer.bot (:7478 HTTP, :8084 WebSocket: never Streamer.bot's own ports) for hands-on dev;
                      # it refuses to start if either port is taken, and never uses Streamer.bot's own 7474 / 8080
 npm run mock:bridge  # token-less fake Discord bridge (drives the roster live). It acts only on a server whose Hello says it is

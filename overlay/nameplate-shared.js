@@ -165,16 +165,61 @@ window.GRNameplate = (function () {
   }
   // </guest-identity>
 
+  // Both OBS sources accept a numbered slot or a role and seat. A malformed or
+  // ambiguous selector must never show the default camera (GRN-144).
+  function parseSlot(params, override) {
+    if (['slot', 'role', 'seat'].some((key) => params.getAll(key).length > 1)) return 0;
+    if (params.has('role') || params.has('seat')) {
+      if (params.has('slot') || override !== undefined) return 0;
+      const role = params.get('role') || '';
+      const seat = params.get('seat') ?? '1';
+      if (!/^[a-z][a-z0-9-]{0,39}$/.test(role) || !/^[1-9][0-9]?$/.test(seat)) return 0;
+      return { role, seat: Number(seat) };
+    }
+    const raw = String(override !== undefined ? override : params.get('slot') ?? '1').trim();
+    return /^[1-4]$/.test(raw) ? Number(raw) : 0;
+  }
+
+  function warnBadSlot(params) {
+    const message = 'This source has a bad slot. Use ?slot=1 to 4 or ?role=commentator&seat=1 (seat 1 to 99). It shows nothing.';
+    console.warn('[greenroom] ' + message);
+    if (params.get('sbdebug') !== '1') return;
+    const hint = document.createElement('div');
+    hint.id = 'slothint';
+    hint.style.cssText = 'position:fixed;left:8px;right:8px;top:8px;padding:8px 10px;background:rgba(0,0,0,.75);color:#ffb454;font:14px/1.4 Consolas,monospace;border:1px solid #ffb454;z-index:10';
+    hint.textContent = message;
+    document.body.appendChild(hint);
+  }
+
+  function slotFor(vdo, slotNumber) {
+    if (!slotNumber || !vdo || typeof vdo !== 'object') return null;
+    if (typeof slotNumber === 'object') {
+      if (vdo.enabled !== true || !vdo.room || !Array.isArray(vdo.roleSlots)) return null;
+      const matches = vdo.roleSlots.filter((s) => s && s.role === slotNumber.role && s.seat === slotNumber.seat);
+      const s = matches[0];
+      if (matches.length !== 1 || (s.mode && s.mode !== 'webcam') ||
+          typeof s.label !== 'string' || !s.label.trim() || typeof s.streamID !== 'string' || !s.streamID.trim()) return null;
+      return s;
+    }
+    const slots = Array.isArray(vdo.slots) ? vdo.slots : [];
+    const slot = slots.find((s) => s && Number(s.slot) === Number(slotNumber)) || null;
+    return slot;
+  }
+
   // The single visibility rule shared by both nameplate surfaces. Needs only the
   // vdoninja payload (never discordVoice): a discord-mode plate mirrors the PFP
   // placeholder's own visibility (shows whenever a user is bound), a webcam
   // plate only shows while the slot's label is resolved to a live streamID.
-  function resolvePlateEntry(vdo, slotNumber) {
-    if (!vdo || typeof vdo !== 'object') return null;
-    const slots = Array.isArray(vdo.slots) ? vdo.slots : [];
-    const slot = slots.find((s) => s && Number(s.slot) === Number(slotNumber)) || null;
+  function resolvePlateEntry(vdo, selector) {
+    const slot = slotFor(vdo, selector);
     if (!slot) return null;
     const dir = sanitizeDirectory(vdo.directory);
+    if (typeof selector === 'object') {
+      // The director matches role seats by exact VDO label. The broader
+      // numbered-slot lookup could show a lookalike's name or socials.
+      const matches = dir.filter((entry) => entry.vdoLabel === slot.label);
+      return matches.length === 1 ? matches[0] : null;
+    }
     if (slot.mode === 'discord') {
       const uid = String(slot.discordUserId ?? '').replace(/\D/g, '');
       return uid ? findByUserId(dir, uid) : null;
@@ -334,7 +379,7 @@ window.GRNameplate = (function () {
   return {
     ICONS, icon, escapeHtml,
     sanitizeSocials, sanitizeDirectory,
-    findByLabel, findByUserId, resolvePlateEntry, canon, fold, hasGlyph,
+    findByLabel, findByUserId, parseSlot, warnBadSlot, slotFor, resolvePlateEntry, canon, fold, hasGlyph,
     ACCENTS, accentTriplet,
     makeRotator, socialSlide,
     injectCss, buildPlate,

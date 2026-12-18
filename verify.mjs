@@ -34,6 +34,7 @@ import { tmpdir } from 'node:os';
 import { resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
+import './tools/verify-role-slots.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const HTTP_PORT = Number(process.env.SB_HTTP_PORT) || 7475; // off the SB defaults so it coexists with a running SB
@@ -716,6 +717,45 @@ async function main() {
       L.advance(30000); L.loop.tick(); L.flush(); L.loop.tick();
       check('a reload of the same room is a new generation too (a late reply from the old document is dropped)', L.posts[L.posts.length - 1][0].cib === 'sb-vdo:3', JSON.stringify(L.posts.map((p) => p[0].cib)));
 
+      // A lost receiving connection calls for a fresh roster. The event
+      // itself cannot remove a guest or mark a silent director healthy.
+      {
+        const origin = 'http://127.0.0.1:7475';
+        const lost = { action: 'view-connection', value: false, UUID: 'peer' };
+        L = mkLoop();
+        L.loop.start(origin + '/mock/vdo-director.html?director=r');
+        L.flush(); // first scheduled probe
+        L.posts.length = 0;
+        L.loop.onMessage(ev(origin, good));
+        const last = L.loop.lastReplyAt;
+        L.advance(300);
+        L.loop.onMessage(ev('https://evil.example', lost));
+        L.loop.onMessage(ev(origin, lost, {}));
+        L.loop.onMessage(ev(origin, { ...lost, cib: 'sb-vdo:0' }));
+        L.loop.onMessage(ev(origin, { ...lost, action: 'push-connection' }));
+        L.loop.onMessage(ev(origin, { ...lost, value: true }));
+        L.loop.onMessage(ev(origin, { ...lost, value: 'false' }));
+        check('only a current director receive disconnect can trigger an extra poll', L.posts.length === 0);
+        L.loop.onMessage(ev(origin, lost));
+        check('a receive disconnect without streamID immediately requests the current roster without changing it',
+          L.posts.length === 1 && L.posts[0][0].getGuestList === true && L.posts[0][0].cib === 'sb-vdo:1'
+          && L.loop.lastReplyAt === last && L.calls.join() === 'connecting,reply:1');
+        L.loop.onMessage(ev(origin, good));
+        for (let i = 0; i < 10; i++) L.loop.onMessage(ev(GRD.BACKUP_ORIGIN, { ...lost, streamID: 'a1' }));
+        check('the guest can still be present, and a burst queues just one follow-up', L.calls.join() === 'connecting,reply:1,reply:1'
+          && L.posts.length === 1 && L.timers.length === 1);
+        L.advance(250); L.flush();
+        check('the follow-up checks the roster again', L.posts.length === 2);
+        L.loop.onMessage(ev(origin, lost));
+        L.loop.start(origin + '/mock/vdo-director.html?director=other');
+        L.flush();
+        check('switching rooms cancels an old pending check', L.posts.length === 3 && L.posts[2][0].cib === 'sb-vdo:2');
+        L.loop.onMessage(ev(origin, lost));
+        L.loop.onMessage(ev(origin, lost));
+        L.loop.stop(); L.flush();
+        check('the new room can check immediately and stopping cancels the follow-up', L.posts.length === 4);
+      }
+
       // liveness (GRN-95, GRN-183): silence is named, then the frame is reloaded with backoff, resetting the settle session
       L = mkLoop();
       L.loop.start('http://127.0.0.1:7475/mock/vdo-director.html?director=r');
@@ -1201,8 +1241,8 @@ async function main() {
         n1 === 1000 && n2 === 1000 && n3 === 1001 && n4 === 5000 && A.lastSent === 1000 && A.highest === 0);
       const stamped = A.stamp(Object.assign({ rev: 1, writer: 'old', extra: [1, 2] }, st));
       const body = JSON.parse(stamped.text);
-      check('stamp: the state plus schemaVersion 2, the rev and this page\'s writer (an old stamp on the state is replaced); the signature is unchanged',
-        body.schemaVersion === 2 && body.rev === 5000 && stamped.rev === 5000 && body.writer === 'wA' && Object.keys(body).slice(-3).join() === 'schemaVersion,rev,writer'
+      check('stamp: the state plus schemaVersion 3, the rev and this page\'s writer (an old stamp on the state is replaced); the signature is unchanged',
+        body.schemaVersion === 3 && body.rev === 5000 && stamped.rev === 5000 && body.writer === 'wA' && Object.keys(body).slice(-3).join() === 'schemaVersion,rev,writer'
         && RV.sigOf(stamped.text) === RV.sigOf(Object.assign({ extra: [1, 2] }, st)) && A.lastSent === 1000 && A.inflight.length === 1);
       A.sent(5000);
       const echoed = JSON.stringify(Object.assign({}, st, { slots: [{ slot: 1, label: 'A�', streamID: 'a1' }], rev: 5000, writer: 'wA' }));
@@ -3978,8 +4018,8 @@ async function main() {
       afterState.vdo && afterState.vdo.room === 'testroom' && Array.isArray(afterState.vdo.directory) && afterState.vdo.directory.length === 2);
     const sameJson = (a, b) => { const canon = (x) => (Array.isArray(x) ? x.map(canon) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, canon(x[k])])) : x); return JSON.stringify(canon(a)) === JSON.stringify(canon(b)); };
     const stampedAt = afterState.vdo && Number(afterState.vdo.rev);
-    check('the restored vdo.state deep-equals the fixture (room, the password "pw1", slots, invite, directory as the page would sanitise it), as a NEW write: the slots\' stream IDs blanked (they were true when the file was saved), schemaVersion 2, rev = the time of the restore, writer "backup" (GRN-64, GRN-70)',
-      sameJson(afterState.vdo, { ...VDO_PAYLOAD, slots: VDO_PAYLOAD.slots.map((s) => ({ ...s, streamID: '' })), directory: D.sanitizeDirectory(VDO_PAYLOAD.directory), schemaVersion: 2, rev: stampedAt, writer: 'backup' })
+    check('the restored vdo.state deep-equals the fixture (room, the password "pw1", slots, invite, directory as the page would sanitise it), as a NEW write: the slots\' stream IDs blanked (they were true when the file was saved), schemaVersion 3, rev = the time of the restore, writer "backup" (GRN-64, GRN-70)',
+      sameJson(afterState.vdo, { ...VDO_PAYLOAD, slots: VDO_PAYLOAD.slots.map((s) => ({ ...s, streamID: '' })), directory: D.sanitizeDirectory(VDO_PAYLOAD.directory), schemaVersion: 3, rev: stampedAt, writer: 'backup' })
       && Number.isInteger(stampedAt) && Math.abs(stampedAt - Date.now()) < 60000 && VDO_PAYLOAD.slots.some((s) => s.streamID), JSON.stringify(afterState.vdo).slice(0, 300));
     const preRestore = (await readdir(bkDir)).filter((n) => /^pre-restore-.*\.json$/.test(n));
     let preState = null; try { preState = JSON.parse(await readFile(resolve(bkDir, preRestore[0]), 'utf8')); } catch { /* left null */ }
@@ -3999,6 +4039,24 @@ async function main() {
     const aheadState = await (await fetch(`${BASE}/mock/state`)).json();
     check('a restore over a saved state whose rev is ahead of the clock is stamped above it (else every page would drop it as stale), and says the live IDs are put back by the designated director',
       restoreAhead.code === 0 && aheadState.vdo && aheadState.vdo.room === 'testroom' && Number(aheadState.vdo.rev) > futureRev && aheadState.vdo.writer === 'backup' && /designated|always-on|dock/i.test(restoreAhead.out), restoreAhead.out.trim().slice(0, 300) + ' | rev ' + (aheadState.vdo && aheadState.vdo.rev));
+
+    const roleState = {
+      ...VDO_PAYLOAD, roleSession: 'oldshow', roleReconnectSeconds: 0,
+      directory: [{ vdoLabel: 'GAMMA', displayName: 'Gamma', role: 'host', broadcastRole: 'winner', rolePushID: 'ggg333' }],
+      roleSlots: [{ role: 'winner', seat: 1, label: 'GAMMA', streamID: 'ggg333' }],
+    };
+    const roleFile = resolve(bkDir, 'role-backup.json');
+    const cleanRoles = (v) => v && !v.roleSession && v.roleReconnectSeconds === 0 && v.directory[0].role === 'host' && v.directory[0].rolePushID === 'ggg333'
+      && !v.directory[0].broadcastRole && sameJson(v.roleSlots, [{ role: 'winner', seat: 1, label: '', streamID: '' }]);
+    mutator.doAction('VDO Push', { payload: JSON.stringify(roleState) });
+    await new Promise((r) => setTimeout(r, 250));
+    const roleSave = await runNode(['backup.mjs', 'save', roleFile], bkEnv);
+    check('backup save keeps a zero reconnect window, saved roles, pins and output addresses without the current broadcast or its cameras',
+      roleSave.code === 0 && cleanRoles(JSON.parse(await readFile(roleFile, 'utf8')).vdoninja), roleSave.out);
+    await writeFile(roleFile, JSON.stringify({ kind: 'greenroom-vdo-backup', vdoninja: roleState }));
+    const roleRestore = await runNode(['backup.mjs', 'restore', roleFile, '--yes'], bkEnv);
+    check('backup restore strips temporary roles and live role cameras even from a hand-made file',
+      roleRestore.code === 0 && cleanRoles((await (await fetch(`${BASE}/mock/state`)).json()).vdo), roleRestore.out);
 
     const bogus = await runNode(['backup.mjs', 'restore', resolve(__dirname, '.verify-nope-missing.json'), '--yes'], bkEnv);
     check('restore of a missing/garbage file exits non-zero (refuses to push junk)', bogus.code !== 0, `code=${bogus.code}`);

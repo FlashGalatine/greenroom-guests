@@ -6,6 +6,7 @@
 <!--
   Greenroom guest slot — one OBS Browser Source per slot:
     http://127.0.0.1:7474/greenroom-overlay/vdoninja-guest.html?slot=1   (…2, 3, 4)
+    http://127.0.0.1:7474/greenroom-overlay/vdoninja-guest.html?role=commentator&seat=1
   Add each slot source ONCE and reuse it in other scenes with Add Existing / Paste (Reference), never a new source or
   Paste (Duplicate): every copy is one more viewer, and one more full stream for the guest's PC to send.
 
@@ -14,7 +15,7 @@
   secure-context (localhost http) parent or it renders black, and file:// sources
   also ignore ?slot=/?sbport= URL params.
 
-  Two source modes per slot (chosen in control/control.html):
+  Role seats show webcams. Numbered slots have two modes (chosen in control/control.html):
     • webcam  — a VDO.ninja solo view of the guest bound to this slot.
     • discord — a placeholder showing the bound Discord user's avatar, lit up when
                 they speak (fed by the Discord bridge sidecar).
@@ -44,18 +45,9 @@
 (function () {
   'use strict';
 
-  // The slot is 1 to 4, written exactly (no ?slot means slot 1). Anything else (slot=5, slot=abc, slot=2x) is 0: this source shows nothing and
-  // says so in the console (and on the page with ?sbdebug=1), instead of quietly showing slot 1 (GRN-144).
-  function resolveSlot() {
-    const q = new URLSearchParams(location.search);
-    const raw = window.__VDO_SLOT !== undefined ? String(window.__VDO_SLOT).trim() : q.has('slot') ? String(q.get('slot') ?? '').trim() : '1';
-    if (/^[1-4]$/.test(raw)) return Number(raw);
-    console.warn('[greenroom] this guest slot source has a bad slot (' + JSON.stringify(raw) + '): use ?slot=1 to 4. It shows nothing.');
-    return 0;
-  }
-  const SLOT = resolveSlot();
-
   const Q = new URLSearchParams(location.search);
+  const SLOT = GRNameplate.parseSlot(Q, window.__VDO_SLOT);
+  if (!SLOT) GRNameplate.warnBadSlot(Q);
   const NP_ON = Q.get('nameplate') !== '0'; // lower-third on by default
   const NP_POS = ['bl', 'br', 'tl', 'tr'].includes(Q.get('nppos')) ? Q.get('nppos') : 'bl';
   const NP_ACCENT = GRNameplate.accentTriplet(Q.get('npaccent'));
@@ -170,24 +162,12 @@
     return 'https://cdn.discordapp.com/embed/avatars/' + idx + '.png';
   }
 
-  function slotFor(v) {
-    const slots = v && Array.isArray(v.slots) ? v.slots : [];
-    return slots.find((s) => s && Number(s.slot) === SLOT) || null;
-  }
-
   function render() {
-    if (SLOT === 0) { // a bad ?slot: nothing (see resolveSlot), and with ?sbdebug=1 a hint on the page
+    if (!SLOT) {
       frame.style.display = 'none'; dpfp.hidden = true;
-      if (Q.get('sbdebug') === '1' && !document.getElementById('slothint')) {
-      const h = document.createElement('div');
-      h.id = 'slothint';
-      h.style.cssText = 'position:fixed;left:8px;right:8px;top:8px;padding:8px 10px;background:rgba(0,0,0,.75);color:#ffb454;font:14px/1.4 Consolas,monospace;border:1px solid #ffb454;z-index:10';
-      h.textContent = 'Bad slot in this source\'s URL: use ?slot=1 to 4. It shows nothing.';
-      document.body.appendChild(h);
-      }
       return;
     }
-    const mine = slotFor(lastVdo);
+    const mine = GRNameplate.slotFor(lastVdo, SLOT);
     if (mine && mine.mode === 'discord') renderDiscord(mine);
     else renderWebcam(lastVdo, mine);
     // setEntry is signature-deduped, so the ~10/s voice feed never restarts the

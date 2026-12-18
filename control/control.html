@@ -56,7 +56,7 @@
     color: var(--dim); margin: 0 0 10px; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 8px; }
   .row label { color: var(--dim); font-size: 12px; }
-  input[type=text], input[type=password], input[type=number], select, textarea {
+  input[type=text], input[type=password], input[type=number], input[type=search], select, textarea {
     background: var(--panel2); color: var(--text); border: 1px solid var(--line);
     border-radius: 6px; padding: 6px 8px; font: inherit; }
   input:focus, select:focus, textarea:focus { outline: 1px solid var(--cyan); }
@@ -104,6 +104,18 @@
   .vdo-discord-id { width: 20ch; font-family: Consolas, monospace; }
   .vdo-slot-src { display: inline-flex; gap: 4px; align-items: center; margin-left: auto; }
   .vdo-slot-src .vdo-src-copy, .vdo-slot-src .btn-open { font-size: 12px; padding: 4px 9px; }
+  .role-seat { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+    padding: 7px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  .role-seat .occupant { flex: 1 1 9ch; color: var(--dim); }
+  .role-seat .occupied { color: var(--green); }
+  .role-seat button, #roleClear { font-size: 12px; padding: 4px 9px; }
+  .role-seat .remove { color: var(--red); }
+  .role-release { color: var(--amber); }
+  #roleName { flex: 1 1 15ch; min-width: 0; max-width: 30ch; }
+  #roleReconnectSeconds { width: 5.5em; }
+  #roleStatus, #roleReconnectHint, #roleReconnectError { margin-bottom: 6px; }
+  #roleWait { overflow-wrap: anywhere; }
+  #roleClear:disabled, .role-release:disabled { color: var(--dim); opacity: .55; cursor: default; }
 
   /* Guest directory (nameplates) — collapsed summary rows + search/filter bar */
   .dir-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; }
@@ -130,7 +142,7 @@
   .dir-badge { flex: none; font-size: 10px; text-transform: uppercase; letter-spacing: .8px;
     padding: 2px 7px; border-radius: 99px; border: 1px solid var(--amber); color: var(--amber); }
   .vdo-dir-remove { border-color: var(--red); color: var(--red); padding: 3px 9px; flex: none; }
-  .dir-body { display: none; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+  .dir-body { display: none; grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
     gap: 6px 12px; padding: 0 8px 8px 32px; }
   .vdo-dir-row.open .dir-body { display: grid; }
   .dir-field { display: flex; gap: 6px; align-items: center; min-width: 0; }
@@ -138,6 +150,7 @@
   .dir-field input, .dir-field select { min-width: 0; }
   .dir-field .vdo-dir-label { flex: 1; }
   .dir-field .vdo-dir-discord-id { flex: 1; font-family: Consolas, monospace; }
+  .dir-field .dir-role, .dir-field .dir-broadcast-role, .dir-field .dir-role-push { flex: 1; }
   .dir-field.wide { grid-column: 1 / -1; align-items: flex-start; }
   .dir-field.wide textarea { flex: 1; min-height: 40px; }
   .dir-empty { color: var(--dim); font-size: 12px; padding: 4px 2px; }
@@ -230,10 +243,42 @@
   </section>
 
   <section>
+    <h2>Automatic role slots</h2>
+    <div class="row">
+      <label for="roleName">Role</label>
+      <input type="text" id="roleName" list="roleOptions" placeholder="Choose or type a role" maxlength="40" spellcheck="false" autocomplete="off" />
+      <datalist id="roleOptions"></datalist>
+      <button id="roleAdd" type="button" class="primary">+ Add slot</button>
+    </div>
+    <div id="roleStatus" class="hint warn" role="status" hidden></div>
+    <div class="row">
+      <label for="roleReconnectSeconds">Reconnect window</label>
+      <input type="number" id="roleReconnectSeconds" min="0" max="60" step="1" required
+        aria-describedby="roleReconnectHint roleReconnectError" />
+      <span class="hint">seconds</span>
+    </div>
+    <div id="roleReconnectHint" class="hint">Reserve a guest’s slot for 0–60 seconds after VDO reports a departure.
+      Set 0 for immediate handoff. Applies to all automatic role slots.</div>
+    <div id="roleReconnectError" class="hint warn" role="status" hidden></div>
+    <div id="roleSlots" aria-live="polite"></div>
+    <div id="roleWait" class="hint" role="status"></div>
+    <div class="hint"><strong>Release guest</strong> skips the reconnect window. The guest stays in VDO with
+      <strong>No auto-fill</strong> for this show.</div>
+    <div class="hint">Add one slot per camera, then copy each camera URL into OBS. Reuse the same source across scenes.
+      Set roles in the Guest Directory below. Numbered webcam slots take priority.</div>
+  </section>
+
+  <section>
     <h2>Nameplates &amp; Guest Directory</h2>
+    <div class="row">
+      <span id="roleCount" class="hint" role="status"></span>
+      <button type="button" id="roleClear" disabled>Clear overrides</button>
+    </div>
+    <div class="hint" style="margin-bottom:10px">Set <b>this show</b> for a temporary role. Overrides clear on stream stop, a new director session,
+      or a room change. Guests choose their labels. A <b>role pin</b> restricts auto-fill to a fixed VDO push ID.</div>
     <div class="dir-bar">
       <input type="search" id="dirSearch" class="dir-search" spellcheck="false"
-        placeholder="Search name, VDO label, Discord ID or username…" />
+        placeholder="Search name, role, VDO label or Discord…" />
       <label class="dir-check" title="Only show guests currently in the VDO room or the voice channel">
         <input type="checkbox" id="dirLiveOnly" /> live only</label>
       <label class="dir-check" title="When someone new joins the VDO room or the voice channel, add them here with a placeholder name (their label / Discord name) so a nameplate appears immediately. Rename to make the entry yours; remove it and they stay out.">
@@ -366,6 +411,8 @@
 <script src="director-loop.js"></script>
 <script src="vdo-rev.js"></script>
 <script src="directory-core.js"></script>
+<script src="role-slots.js"></script>
+<script src="role-session.js"></script>
 <script src="vdo-url.js"></script>
 <script src="sb-socket.js"></script>
 <script>
@@ -475,10 +522,11 @@
   // Wire compatibility. Fields this page does not know pass through every push; `rev` and `writer` are the per-push stamp
   // (control/vdo-rev.js) and are never copied into the config. A saved config with a higher schemaVersion makes this page stop pushing.
   const SCHEMA_VERSION = GRRev.SCHEMA_VERSION;
-  const TOP_KEYS = new Set(['enabled', 'room', 'password', 'viewFlags', 'slots', 'invite', 'directory',
-    'directoryAutoAdd', 'directoryIgnored', 'alwaysOnDirector', 'schemaVersion', 'rev', 'writer']);
+  const TOP_KEYS = new Set(['enabled', 'room', 'password', 'viewFlags', 'slots', 'roleSlots', 'invite', 'directory',
+    'directoryAutoAdd', 'directoryIgnored', 'alwaysOnDirector', 'roleSession', 'roleReconnectSeconds', 'schemaVersion', 'rev', 'writer']);
   // This page's stamping and echo tracking: every push is stamped, every incoming vdo.state is judged (own echo, older, newer).
   const revs = GRRev.create();
+  const broadcast = GRRoleSession.broadcast(revs.writer, WS_URL);
   window.__GR_WRITER = revs.writer; // (a test hook: which page wrote a push)
   const SLOT_KEYS = new Set(['slot', 'label', 'streamID', 'mirror', 'mode', 'discordUserId', 'pushID']);
   let schemaTooNew = false;
@@ -495,7 +543,8 @@
     for (let i = 0; i < SLOT_COUNT; i++) out.push({ label: '', streamID: '', mirror: false, mode: 'webcam', discordUserId: '' });
     return out;
   }
-  let cfg = { enabled: false, room: '', password: '', viewFlags: DEFAULT_VIEWFLAGS, slots: defaultSlots(),
+  let cfg = { enabled: false, room: '', password: '', viewFlags: DEFAULT_VIEWFLAGS, slots: defaultSlots(), roleSlots: [],
+    roleReconnectSeconds: GRRoles.DEFAULT_RECONNECT_SECONDS,
     invite: defaultInvite(), directory: [], directoryAutoAdd: true, directoryIgnored: [], alwaysOnDirector: '', extra: {} };
   // Who sends the roster-driven pushes (decision 14 A): with "director-min.html is my always-on director" ticked, director-min is the
   // designated director and this page sends only the operator's own edits; otherwise this page is the designated one.
@@ -510,7 +559,7 @@
       // after 15 s without an answer; if silence was already reported the pill stays red and gains the advice
       hint: (silent) => setPill(els.vdoStatus, silent ? 'director: not responding · check the room, the password and that vdo.ninja is reachable' : 'director: still connecting… check the room, the password and that vdo.ninja is reachable', silent ? 'error' : ''),
       // Quiet for about 3 polls: the roster is no longer current, so pushes keep the last resolved stream IDs (never blank them).
-      silent: () => { hasRoster = false; setPill(els.vdoStatus, 'director: not responding', 'error'); },
+      silent: () => { hasRoster = false; renderRoleSlots(); setPill(els.vdoStatus, 'director: not responding', 'error'); },
       retrying: () => setPill(els.vdoStatus, 'director: not responding, retrying', 'error'),
       unrecognised: () => setPill(els.vdoStatus, 'director: reply unrecognised - check vdo.ninja version', 'error'),
       reply: (r, raw) => {
@@ -523,6 +572,7 @@
         runAutoAdd(); // new label in the room → placeholder directory entry
         renderDirectory(); // live-label picker options + live dots
         assembleAndPush(true); // auto-follow: re-resolve every poll
+        if (!isDesignated()) renderRoleSlots(); // a waiter joining does not change the saved seats
         renderDesignation();
       },
       owner: (isOwner) => {
@@ -581,7 +631,7 @@
   // rule all live in directory-core.js — shared verbatim with director-min.html so
   // both pages assemble byte-identical payloads (and idempotently, which the
   // hydration baseline below depends on).
-  const sanitizeDirectory = (raw) => GRDir.sanitizeDirectory(raw);
+  const sanitizeDirectory = GRRoleSession.directory;
 
   const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -629,6 +679,9 @@
       password: String(v.password ?? ''),
       viewFlags: GRVdoUrl.normalizeFlags(v.viewFlags ?? DEFAULT_VIEWFLAGS),
       slots,
+      roleSlots: GRRoles.sanitize(v.roleSlots),
+      roleReconnectSeconds: GRRoles.reconnectSeconds(v.roleReconnectSeconds),
+      roleSession: typeof v.roleSession === 'string' ? v.roleSession : '',
       invite: Object.assign(defaultInvite(), (v.invite && typeof v.invite === 'object') ? v.invite : {}),
       directory: sanitizeDirectory(v.directory),
       directoryAutoAdd: v.directoryAutoAdd !== false, // absent (pre-upgrade state) → on
@@ -824,7 +877,7 @@
       clearTimeout(helloTimer); helloTimer = null;
       subId = String(++msgId);
       // Lowercase `general` is the project's convention (Streamer.bot 1.0.7 accepts any casing; only subscribed clients get events).
-      sock.send(JSON.stringify({ request: 'Subscribe', id: subId, events: { general: ['Custom'] } }));
+      sock.send(JSON.stringify({ request: 'Subscribe', id: subId, events: { general: ['Custom'], obs: ['StreamingStopped'] } }));
       fallbackTimer = setTimeout(fireSync, SYNC_FALLBACK_MS);
     };
     // Authentication is on and this page has a password: answer the challenge (the password itself never leaves the page).
@@ -930,6 +983,7 @@
           return;
         }
       }
+      if (m.event?.source === 'Obs' && m.event.type === 'StreamingStopped') { broadcastStopped(); return; }
       if (!(m.event && m.event.source === 'General' && m.event.type === 'Custom')) return;
       markHealthy();
       let d = m.data;
@@ -1011,7 +1065,8 @@
       if (heal) { cfg.slots.forEach((s) => { s.streamID = ''; }); hasRoster = false; renderSlots(true); }
       // Guests not yet named are added by the next poll or voice update, not here: this is another writer's state, and adding here
       // could answer a rewrite of it with a push of our own (GRN-65).
-      if (heal) assembleAndPush(false, false, true);
+      if (isDesignated() && broadcast.expired(cfg, firstSync)) broadcastStopped();
+      else if (heal) assembleAndPush(false, false, true);
     } else if (d.type === 'vdo:sync:empty') {
       // VDO Sync found no saved vdo.state: nothing to adopt, and nothing to overwrite.
       if (!synced) syncedByMarker = true;
@@ -1078,7 +1133,7 @@
   }
 
   // ── Payload assembly + push ───────────────────────────────────────────────
-  function assemblePayload() {
+  function assemblePayload(fromRoster) {
     const nowMs = Date.now();
     const slots = cfg.slots.map((s, i) => {
       // An empty label never carries a stream. With a current roster the shared resolver decides (a label shared by several
@@ -1101,6 +1156,8 @@
         discordUserId: String(s.discordUserId || '').replace(/\D/g, ''),
       }, s.pushID ? { pushID: String(s.pushID) } : {}, GRDir.extraFields(s, SLOT_KEYS));
     });
+    // Adoption and export call without an argument. They must not run the queue.
+    if (fromRoster !== undefined) GRRoleSession.update(cfg, fromRoster && isDesignated() ? roster : null, directorLoop.sess);
     return Object.assign({
       enabled: !!cfg.enabled,
       room: cfg.room || '',
@@ -1111,7 +1168,10 @@
       directory: sanitizeDirectory(cfg.directory),
       directoryAutoAdd: cfg.directoryAutoAdd !== false,
       directoryIgnored: GRDir.sanitizeIgnored(cfg.directoryIgnored),
-    }, cfg.alwaysOnDirector ? { alwaysOnDirector: cfg.alwaysOnDirector } : {}, { schemaVersion: SCHEMA_VERSION }, cfg.extra);
+    }, cfg.roleSlots.length ? { roleSlots: cfg.roleSlots } : {},
+    cfg.roleReconnectSeconds === GRRoles.DEFAULT_RECONNECT_SECONDS ? {} : { roleReconnectSeconds: cfg.roleReconnectSeconds },
+    broadcast.fields(cfg, fromRoster !== undefined && isDesignated()),
+    cfg.alwaysOnDirector ? { alwaysOnDirector: cfg.alwaysOnDirector } : {}, { schemaVersion: SCHEMA_VERSION }, cfg.extra);
   }
 
   // An edit that could not be sent while Streamer.bot was unreachable (unsent), or a push that may have been lost with the socket
@@ -1155,7 +1215,8 @@
     if (!synced && !unsyncedOverride) return false;
     if (fromRoster && !hasRoster) return false;
     if ((fromRoster || auto) && !isDesignated()) return false;
-    const state = assemblePayload();
+    const state = assemblePayload(!!fromRoster);
+    renderRoleSlots();
     const sig = GRRev.sigOf(state);
     if (sig === lastPushedSig && !force && !unsyncedOverride) { adoptedForeign = false; corrPolls = 0; return false; }
     if (sig === refusedSig && !force && !unsyncedOverride && Date.now() - refusedAt < REFUSED_RETRY_MS) return false;
@@ -1207,7 +1268,9 @@
     if (!isDesignated() && synced && hasRoster && cfg.enabled && cfg.room) {
       const nowMs = Date.now();
       const settle = window.__VDO_SETTLE_MS || VdoParse.SETTLE_MS;
-      const differs = cfg.slots.some((s) => s.label && VdoParse.resolveStream(roster, s.label, s.streamID, String(s.pushID || ''), directorLoop.sess, nowMs, settle) !== String(s.streamID || ''));
+      const differs = cfg.slots.some((s) => s.label && VdoParse.resolveStream(roster, s.label, s.streamID, String(s.pushID || ''), directorLoop.sess, nowMs, settle) !== String(s.streamID || ''))
+        || (cfg.roleSlots.length && JSON.stringify(cfg.roleSlots) !== JSON.stringify(GRRoles.reconcile(
+          { ...cfg, directory: sanitizeDirectory(cfg.directory) }, roster, directorLoop.sess.rolePreview ||= {}, nowMs)));
       if (!differs) disagreeSince = 0;
       else {
         if (!disagreeSince) disagreeSince = nowMs;
@@ -1249,6 +1312,14 @@
     }
   }
 
+  function broadcastStopped() {
+    if (synced && !isDesignated()) return;
+    broadcast.stop(synced);
+    if (!synced || schemaTooNew || !GRRoleSession.clearOverrides(cfg)) return;
+    assembleAndPush(false);
+    renderDirectory(true);
+  }
+  window.addEventListener('obsStreamingStopped', broadcastStopped);
   window.addEventListener('message', (e) => directorLoop.onMessage(e));
 
   // ── Rendering (focus-guarded, signature-deduped) ──────────────────────────
@@ -1286,6 +1357,7 @@
     setCheck(els.alwaysOn, cfg.alwaysOnDirector === 'director-min');
     renderDesignation();
     renderSlots(true);
+    renderRoleSlots();
     renderDirectory(true);
     renderInvite();
     rebuildLinks();
@@ -1502,7 +1574,7 @@
   function dirMatches(entry, terms, users) {
     if (!terms.length) return true;
     const u = entry.discordUserId ? users[entry.discordUserId] : null;
-    const hay = [entry.displayName, entry.vdoLabel, entry.discordUserId, u && u.username]
+    const hay = [entry.displayName, entry.vdoLabel, entry.discordUserId, u && u.username, entry.role, entry.broadcastRole]
       .concat((entry.socials || []).map((s) => s.platform + ' ' + s.handle))
       .filter(Boolean).join(' ').toLowerCase();
     return terms.every((t) => hay.includes(t));
@@ -1588,6 +1660,8 @@
   function twinNote(count, l) { return count.get(GRDir.fold(l)) > 1 ? ' (same as another label ignoring case, spacing or hidden characters)' : ''; }
   const metaText = (entry, u) => {
     const bits = [];
+    if (entry.broadcastRole) bits.push((roleTitle(entry.broadcastRole) || 'Off') + ' (this show)');
+    else if (entry.role) bits.push(roleTitle(entry.role));
     if (isDraft(entry)) bits.push(entry.displayName ? 'not saved: add a VDO label or Discord user' : 'not saved: add an on-stream name');
     if (entry.vdoLabel) bits.push('label ' + showInvisible(entry.vdoLabel));
     if (entry.discordUserId) bits.push('discord ' + ((u && u.username) || entry.discordUserId));
@@ -1629,6 +1703,11 @@
       if (dot) { dot.classList.toggle('live', st.any); dot.title = dotTitle(st); dot.setAttribute('aria-label', dot.title); }
       const meta = row.querySelector('.dir-meta');
       if (meta) { meta.textContent = metaText(entry, entry.discordUserId ? users[entry.discordUserId] : null) || 'no match key yet'; meta.title = meta.textContent + ' — click to edit'; }
+      // An OBS stop can arrive while the operator is editing another field.
+      // Keep the role controls and summary accurate without rebuilding the row.
+      for (const select of row.querySelectorAll('select[data-role-key]')) {
+        if (select !== document.activeElement) select.value = entry[select.dataset.roleKey] || '';
+      }
       const lp = row.querySelector('select.vdo-dir-label-pick');
       if (lp && document.activeElement !== lp) fillLabelPick(lp, live);
       const dp = row.querySelector('select.vdo-dir-discord-pick');
@@ -1685,7 +1764,8 @@
   function renderDirectory(force) {
     const { live, liveSet, users, terms, liveOnly, visible, total, unsaved } = renderDirectoryCounts();
 
-    const sig = JSON.stringify({ dir: cfg.directory, shown: visible.map((v) => v.entry[LID]), q: terms, liveOnly, open: [...dirOpen].sort((a, b) => a - b), sg: [...dirSuggest], nt: [...dirNotes] });
+    const roles = roleChoices();
+    const sig = JSON.stringify({ dir: cfg.directory, roles, shown: visible.map((v) => v.entry[LID]), q: terms, liveOnly, open: [...dirOpen].sort((a, b) => a - b), sg: [...dirSuggest], nt: [...dirNotes] });
     const liveSig = JSON.stringify({ live, dusers: discordUsersSig() });
     if (!force && sig === dirSig && els.directory.childElementCount) {
       if (liveSig !== dirLiveSig) { dirLiveSig = liveSig; updateDirectoryLive(live, liveSet, users); } // membership only: in place
@@ -1693,7 +1773,7 @@
     }
     if (els.directory.contains(document.activeElement)) { // operator mid-edit: the rows are redrawn when focus leaves; the dots and pick lists still follow
       dirStale = true;
-      if (liveSig !== dirLiveSig) { dirLiveSig = liveSig; updateDirectoryLive(live, liveSet, users); }
+      if (force || liveSig !== dirLiveSig) { dirLiveSig = liveSig; updateDirectoryLive(live, liveSet, users); }
       return;
     }
     dirStale = false;
@@ -1750,7 +1830,7 @@
       toggle.type = 'button';
       toggle.className = 'dir-toggle';
       toggle.textContent = open ? '▾' : '▸';
-      toggle.title = open ? 'Hide details' : 'Edit match keys + socials';
+      toggle.title = open ? 'Hide details' : 'Edit roles, match keys and socials';
       toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
       const who = String(entry.displayName || entry.vdoLabel || entry.discordUserId || 'guest');
       toggle.setAttribute('aria-label', `${open ? 'Hide' : 'Edit'} ${who} details`);
@@ -1863,7 +1943,33 @@
       }
       const socialsField = field('socials', socialsTa);
       socialsField.classList.add('wide');
-      body.append(field('vdo label', ...labelCtl), field('discord', ...discCtl), socialsField);
+      body.append(field('vdo label', ...labelCtl), field('discord', ...discCtl));
+      if (open) {
+        const rolePicker = (cls, key, title, empty) => {
+          const select = document.createElement('select');
+          select.className = cls;
+          select.dataset.roleKey = key;
+          select.setAttribute('aria-label', title + ' for ' + who);
+          select.add(new Option(empty, ''));
+          if (key === 'broadcastRole') select.add(new Option('No auto-fill', '-'));
+          for (const role of roles) select.add(new Option(roleTitle(role), role));
+          select.value = entry[key] || '';
+          return select;
+        };
+        const pin = document.createElement('input');
+        pin.type = 'text';
+        pin.className = 'dir-role-push';
+        pin.dataset.roleKey = 'rolePushID';
+        pin.spellcheck = false;
+        pin.placeholder = 'Optional fixed VDO push ID';
+        pin.setAttribute('aria-label', 'Fixed role push ID for ' + who);
+        pin.value = String(entry.rolePushID ?? '');
+        body.append(
+          field('saved role', rolePicker('dir-role', 'role', 'Saved role', 'Unassigned')),
+          field('this show', rolePicker('dir-broadcast-role', 'broadcastRole', 'This broadcast', 'Use saved role')),
+          field('role pin', pin));
+      }
+      body.append(socialsField);
 
       row.append(head, body);
       els.directory.appendChild(row);
@@ -1957,7 +2063,14 @@
     }
     if (raw.label !== b.label) {
       const next = raw.label.trim();
-      if (b.label.trim() && !next) ignoreKeys(GRDir.labelKey(b.label)); // the operator emptied the field
+      if (b.label.trim() && !next) {
+        ignoreKeys(GRDir.labelKey(b.label));
+        // Unlinking a camera also removes its automatic placement grant.
+        delete e.role;
+        delete e.broadcastRole;
+        delete e.rolePushID;
+        for (const control of row.querySelectorAll('[data-role-key]')) control.value = '';
+      }
       e.vdoLabel = next;
       b.label = next;
       row.querySelector('input.vdo-dir-label').value = next;
@@ -2092,6 +2205,41 @@
   els.directory.addEventListener('change', (e) => {
     const row = e.target.closest('.vdo-dir-row');
     if (!row) return;
+    const key = e.target.dataset.roleKey;
+    if (['role', 'broadcastRole', 'rolePushID'].includes(key)) {
+      // Commit just the changed control. A saved-role edit must not put an
+      // override back after a stream stop or a change on the other director.
+      const entry = rowTarget(row);
+      const val = e.target.value.trim();
+      if (e.target.tagName === 'SELECT') e.target.blur();
+      if (!entry || entry.vdoLabel !== row.dataset.baseLabel || (val && (isDraft(entry) || !entry.vdoLabel))) {
+        const msg = 'Save a display name and exact VDO label before assigning a role. Reopen the row if it changed elsewhere.';
+        setCfgStatus(msg);
+        e.target.value = entry?.[key] || '';
+        let note = row.querySelector('.dir-role-note');
+        if (!note) {
+          note = noteEl(msg, 'dir-role-note hint warn');
+          note.setAttribute('role', 'status');
+          row.querySelector('.dir-body').appendChild(note);
+        }
+        return;
+      }
+      if (!operatorAction(() => {
+        if (val) entry[key] = val;
+        else delete entry[key];
+        entry.auto = false;
+        row.querySelector('.dir-role-note')?.remove();
+        row.querySelector('.dir-badge')?.remove();
+        assembleAndPush(false);
+        if (key === 'rolePushID') {
+          // A text field commits between pointerdown and the next focus.
+          // Replacing its row now would swallow the click or Tab.
+          dirSig = ''; dirStale = true;
+          renderDirectoryCounts();
+        } else renderDirectory(true);
+      })) e.target.value = entry[key] || '';
+      return;
+    }
     if (e.target.classList.contains('vdo-dir-label-pick') && e.target.value) {
       const input = row.querySelector('input.vdo-dir-label');
       if (input) input.value = e.target.value;
@@ -2284,7 +2432,11 @@
   // resolved by a director in the room it left. This follows the CONFIG, not the director frame: a dock with no director (not a
   // secure context), or an Import while the director is off, never changes the frame.
   function blankIfOffOrMoved(prev) {
-    if (!(cfg.enabled && cfg.room) || cfg.room !== prev.room || cfg.password !== prev.password) cfg.slots.forEach((s) => { s.streamID = ''; });
+    if (!(cfg.enabled && cfg.room) || cfg.room !== prev.room || cfg.password !== prev.password) {
+      cfg.slots.forEach((s) => { s.streamID = ''; });
+      cfg.roleSlots.forEach((s) => { s.label = s.streamID = ''; });
+      if (GRRoleSession.clearOverrides(cfg)) renderDirectory(true);
+    }
   }
   // Applies a room or director change and sends the ONE push for it. The director is switched first (syncDirectorFrame): switching it
   // off blanks the IDs and pushes that, so a push it already made is the gesture's push; otherwise the gesture forces its own (Save
@@ -2340,6 +2492,7 @@
     const prev = cfg.alwaysOnDirector;
     const ran = operatorAction(() => {
       cfg.alwaysOnDirector = els.alwaysOn.checked ? 'director-min' : '';
+      cfg.roleSession = ''; // hand off active overrides to the new director
       adoptedForeign = false; corrPolls = 0;
       assembleAndPush(false, true);
     });
@@ -2592,15 +2745,174 @@
   // The Streamer.bot password this page was opened with goes into the OBS source addresses it builds, as ?sbport does: the source is a
   // Streamer.bot client too (decision 3: OBS keeps it in the scene collection). It goes into no other address.
   const passSuffix = () => (SB_PASS ? '&sbpass=' + encodeURIComponent(SB_PASS) : '');
-  function guestSourceUrl(slot) {
-    const sbport = sbPortParam(location.search); // only a valid port is ever copied into an OBS source
-    return overlayBaseUrl() + 'vdoninja-guest.html?slot=' + slot + (sbport ? '&sbport=' + encodeURIComponent(sbport) : '') + passSuffix();
-  }
-  window.__sourceUrls = { guest: (n) => guestSourceUrl(n), nameplate: (n) => nameplateSourceUrl(n) }; // (the tests read the addresses the Copy buttons build)
-  function nameplateSourceUrl(slot) {
+  function sourceUrl(page, selector) {
     const sbport = sbPortParam(location.search);
-    return overlayBaseUrl() + 'nameplate.html?slot=' + slot + (sbport ? '&sbport=' + encodeURIComponent(sbport) : '') + passSuffix();
+    const query = typeof selector === 'object'
+      ? 'role=' + encodeURIComponent(selector.role) + '&seat=' + selector.seat
+      : 'slot=' + selector;
+    return overlayBaseUrl() + page + '?' + query + (sbport ? '&sbport=' + encodeURIComponent(sbport) : '') + passSuffix();
   }
+  function guestSourceUrl(slot) { return sourceUrl('vdoninja-guest.html', slot); }
+  window.__sourceUrls = { guest: (n) => guestSourceUrl(n), nameplate: (n) => nameplateSourceUrl(n) }; // (the tests read the addresses the Copy buttons build)
+  function nameplateSourceUrl(slot) { return sourceUrl('nameplate.html', slot); }
+
+  // Each (role, seat) is one reusable OBS source. Removing a seat leaves
+  // the addresses and occupants of the others unchanged.
+  function roleChoices() {
+    const choices = new Set(['commentator', 'host', 'speaker', 'guest', 'winner', 'volunteer']);
+    for (const s of cfg.roleSlots) choices.add(s.role);
+    for (const e of cfg.directory) {
+      if (GRRoles.role(e.role)) choices.add(e.role);
+      if (GRRoles.role(e.broadcastRole)) choices.add(e.broadcastRole);
+    }
+    return [...choices];
+  }
+  function roleTitle(role) {
+    return GRRoles.role(role) ? role[0].toUpperCase() + role.slice(1) : '';
+  }
+  const reconnect = $('roleReconnectSeconds');
+  const reconnectError = $('roleReconnectError');
+  reconnect.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') reconnect.blur();
+  });
+  reconnect.addEventListener('input', () => { reconnectError.hidden = true; });
+  reconnect.addEventListener('change', () => {
+    const seconds = reconnect.valueAsNumber;
+    if (!reconnect.validity.valid) {
+      reconnectError.textContent = 'Enter a whole number from 0 to 60. The reconnect window is unchanged.';
+      reconnectError.hidden = false;
+      reconnect.value = String(cfg.roleReconnectSeconds);
+      return;
+    }
+    if (seconds !== cfg.roleReconnectSeconds && !operatorAction(() => {
+      cfg.roleReconnectSeconds = seconds;
+      assembleAndPush(false);
+    })) reconnect.value = String(cfg.roleReconnectSeconds);
+  });
+  // A sync while the field was focused may have changed the saved value.
+  reconnect.addEventListener('blur', () => { reconnect.value = String(cfg.roleReconnectSeconds); });
+  function releaseGuest(shown) {
+    operatorAction(() => {
+      // Recheck the exact assignment at commit time. A delayed click must
+      // never release a replacement or edit a draft with the same label.
+      const seat = cfg.roleSlots.find((s) => s.role === shown.role && s.seat === shown.seat);
+      if (!seat?.label || seat.label !== shown.label || seat.streamID !== shown.streamID) return;
+      const matches = cfg.directory.filter((e) => e.vdoLabel === seat.label && !isDraft(e));
+      if (matches.length !== 1) {
+        $('roleStatus').textContent = 'Release needs a single matching VDO label in the Guest Directory.';
+        $('roleStatus').hidden = false;
+        return;
+      }
+      $('roleStatus').hidden = true;
+      matches[0].broadcastRole = '-';
+      // Prune the seat now, including a reconnect reservation. Never use
+      // the editor's cached roster to decide who should go on air next.
+      assembleAndPush(false);
+      renderDirectory(true);
+      if (isDesignated()) directorLoop.requestRoster();
+    });
+  }
+  let roleSig = '', choicesSig = '';
+  function renderRoleSlots() {
+    setIfNotFocused(reconnect, String(cfg.roleReconnectSeconds));
+    const choices = roleChoices();
+    if (choicesSig !== choices.join()) {
+      choicesSig = choices.join();
+      $('roleOptions').replaceChildren(...choices.map((r) => new Option(roleTitle(r), r)));
+    }
+    const overrides = cfg.directory.filter((e) => e.broadcastRole).length;
+    $('roleCount').textContent = overrides ? overrides + ' broadcast override' + (overrides === 1 ? '' : 's') : 'Using saved roles';
+    $('roleClear').disabled = !overrides;
+    const outputs = cfg.roleSlots.map((s) => {
+      const occupant = s.label && cfg.directory.find((e) => e.vdoLabel === s.label);
+      return { ...s, name: occupant?.displayName || s.label };
+    });
+    const sig = JSON.stringify(outputs);
+    if (sig !== roleSig) {
+      roleSig = sig;
+      const rows = outputs.map((s) => {
+        const title = roleTitle(s.role) + ' ' + s.seat;
+        const row = document.createElement('div');
+        row.className = 'role-seat';
+        const who = s.name ? s.name + (s.streamID ? '' : ' · reconnecting') : 'Open';
+        row.append(noteEl(title, 'vdo-slot-name'), noteEl(who, s.streamID ? 'occupant occupied' : 'occupant'));
+        const button = (text, action) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = text;
+          b.setAttribute('aria-label', text + ' · ' + title);
+          b.addEventListener('click', () => action(b));
+          row.appendChild(b);
+          return b;
+        };
+        const release = button('Release guest', () => releaseGuest(s));
+        release.className = 'role-release';
+        release.disabled = !s.label;
+        if (s.label) {
+          release.setAttribute('aria-label', 'Release guest · ' + s.name + ' · ' + title);
+          release.title = 'Free ' + title + ' now and turn off auto-fill for ' + s.name + ' this show';
+        }
+        for (const [text, url] of [['Copy camera', guestSourceUrl(s)], ['Copy nameplate', nameplateSourceUrl(s)]]) {
+          button(text, (btn) => copyText(url, btn)).dataset.url = url;
+        }
+        button('Remove', () => operatorAction(() => {
+          cfg.roleSlots = cfg.roleSlots.filter((x) => x.role !== s.role || x.seat !== s.seat);
+          assembleAndPush(false);
+          renderDirectory();
+        }, s.label ? 'Remove ' + title + '? Its OBS source will go blank.' : '')).className = 'remove';
+        return row;
+      });
+      $('roleSlots').replaceChildren(...rows);
+    }
+    const waiting = [];
+    if (hasRoster && cfg.enabled && cfg.roleSlots.length) {
+      const assigned = new Set(cfg.roleSlots.map((s) => s.label));
+      const manual = cfg.slots.filter((s) => s.mode !== 'discord');
+      for (const e of cfg.directory) {
+        const role = GRRoles.effective(e);
+        if (!role || !e.vdoLabel || assigned.has(e.vdoLabel) || isDraft(e)) continue;
+        const matches = roster.filter((g) => g.label === e.vdoLabel);
+        if (!matches.length) {
+          if (roster.some((g) => GRDir.fold(g.label) === GRDir.fold(e.vdoLabel))) {
+            waiting.push(e.displayName + ' (pick the exact VDO label)');
+          }
+          continue;
+        }
+        if (manual.some((s) => s.label === e.vdoLabel)) continue;
+        const reason = cfg.directory.some((other) => other !== e && other.vdoLabel === e.vdoLabel) ? 'shared directory label'
+          : e.rolePushID && !matches.some((g) => g.streamID === e.rolePushID) ? 'pin mismatch'
+          : matches.length > 1 && !e.rolePushID ? 'shared VDO label'
+          : !cfg.roleSlots.some((s) => s.role === role) ? 'no ' + role + ' slot' : role;
+        waiting.push(e.displayName + ' (' + reason + ')');
+      }
+    }
+    const wait = waiting.length ? 'Waiting · ' + waiting.join(', ') : '';
+    if ($('roleWait').textContent !== wait) $('roleWait').textContent = wait;
+  }
+  $('roleAdd').addEventListener('click', () => {
+    const role = GRRoles.role($('roleName').value.trim().toLowerCase().replace(/\s+/g, '-'));
+    const used = new Set(cfg.roleSlots.filter((s) => s.role === role).map((s) => s.seat));
+    let seat = 1;
+    while (used.has(seat)) seat++;
+    const status = $('roleStatus');
+    status.hidden = !!role && seat <= 99;
+    if (!status.hidden) {
+      status.textContent = role ? 'All 99 slots for this role are in use.'
+        : 'Choose a role or enter up to 40 letters, digits or hyphens, starting with a letter.';
+      return;
+    }
+    operatorAction(() => {
+      $('roleName').value = role;
+      cfg.roleSlots.push({ role, seat, label: '', streamID: '' });
+      assembleAndPush(false);
+      renderDirectory();
+    });
+  });
+  $('roleClear').addEventListener('click', () => operatorAction(() => {
+    GRRoleSession.clearOverrides(cfg);
+    assembleAndPush(false);
+    renderDirectory(true);
+  }));
   document.querySelectorAll('.np-src-copy').forEach((btn) => {
     btn.addEventListener('click', () => copyText(nameplateSourceUrl(btn.dataset.npSlot), btn));
   });
@@ -3038,7 +3350,7 @@
   }
   $('btnCfgExport').addEventListener('click', () => {
     if (!gotConfig) return; // the button is disabled; belt and braces
-    const payload = assemblePayload();
+    const payload = GRRoleSession.snapshot(assemblePayload());
     const envelope = { kind: 'greenroom-vdo-backup', savedAt: new Date().toISOString(), vdoninja: payload };
     const json = JSON.stringify(envelope, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
@@ -3107,7 +3419,7 @@
     const dirDropped = (Array.isArray(payload.directory) ? payload.directory.length : 0) - dirKept;
     operatorAction(() => {
       const prev = { room: cfg.room, password: cfg.password };
-      adoptCfg(payload);
+      adoptCfg(GRRoleSession.snapshot(payload));
       dirty.clear(); // an import replaces what was typed
       hydrated = true;
       gotConfig = true; syncedByMarker = false; // this page now holds a real config
