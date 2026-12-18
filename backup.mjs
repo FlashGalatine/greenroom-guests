@@ -37,6 +37,10 @@
 // backups/ is gitignored — treat the files as secret.
 
 import WebSocket from 'ws';
+import './control/directory-core.js';
+import './control/role-slots.js';
+import './control/role-session.js';
+import './control/vdo-rev.js';
 import { readFile, mkdir, readdir, stat, rename, rm, open } from 'node:fs/promises';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname, isAbsolute, basename } from 'node:path';
@@ -49,7 +53,7 @@ const CONNECT_MS = 6000; // give up if SB isn't listening
 const REPLY_MS = 5000;   // wait for a sync replay / push rebroadcast
 const HELLO_MS = 1500;   // wait this long for Streamer.bot's Hello before carrying on without it
 const DEFAULT_VIEWFLAGS = '&solo&hidescreenshare&rounded=0&tallyoff&fadein&codec=h264&cleanish'; // the control page's default view flags
-const SUPPORTED_SCHEMA = 2; // the newest vdo.state schemaVersion this tool knows (the control page's SCHEMA_VERSION)
+const SUPPORTED_SCHEMA = GRRev.SCHEMA_VERSION;
 
 function die(msg, code = 1) { console.error('backup: ' + msg); process.exit(code); }
 const USAGE = `usage:
@@ -115,16 +119,6 @@ function summarize(v, directory = v.directory) {
   const slots = Array.isArray(v.slots) ? v.slots.filter((s) => s && (s.label || s.streamID || s.discordUserId)).length : 0;
   const dir = Array.isArray(directory) ? directory.length : 0;
   return `room ${v.room ? `"${v.room}"` : '(unset)'}, ${slots} bound slot(s), ${dir} directory entr${dir === 1 ? 'y' : 'ies'}`;
-}
-
-// The page's own directory rules (control/directory-core.js sets globalThis.GRDir), so a restore pushes what the page would.
-let GRDir = null;
-function loadDirectoryCore() {
-  if (GRDir) return GRDir;
-  new Function(readFileSync(resolve(__dirname, 'control', 'directory-core.js'), 'utf8'))();
-  GRDir = globalThis.GRDir;
-  if (!GRDir || typeof GRDir.sanitizeDirectory !== 'function') die('control/directory-core.js did not load (is this the whole Greenroom folder?)');
-  return GRDir;
 }
 
 // The Streamer.bot password, if one is configured: GREENROOM_SB_PASSWORD, else sbPassword in the bridge's token file (DISCORD_BRIDGE_TOKENS
@@ -262,7 +256,7 @@ async function writeAtomic(out, text) {
     await rename(tmp, out);
   } catch (e) { await rm(tmp, { force: true }).catch(() => {}); throw e; }
 }
-const envelopeText = (state) => JSON.stringify({ kind: 'greenroom-vdo-backup', savedAt: new Date().toISOString(), vdoninja: state }, null, 2) + '\n';
+const envelopeText = (state) => JSON.stringify({ kind: 'greenroom-vdo-backup', savedAt: new Date().toISOString(), vdoninja: GRRoleSession.snapshot(state) }, null, 2) + '\n';
 
 // ── save ────────────────────────────────────────────────────────────────────────────────────────
 async function save(file) {
@@ -341,7 +335,7 @@ function checkSnapshot(parsed) {
   if (asNumber(payload.directory) || asNumber(payload.slots)) {
     return { problem: 'that file stores a Discord user ID as a number, which has already lost digits. Edit the file so each ID is in quotes ("discordUserId": "123..."), or save the snapshot again.' };
   }
-  const dir = loadDirectoryCore().sanitizeDirectory(payload.directory);
+  const dir = GRRoleSession.directory(payload.directory);
   // A snapshot without viewFlags (older, or hand-made) would give the overlay no flags at all: restore the default ones.
   const withFlags = typeof payload.viewFlags === 'string' ? payload : { ...payload, viewFlags: DEFAULT_VIEWFLAGS };
   return { payload: { ...withFlags, directory: dir }, dropped: payload.directory.length - dir.length };
@@ -371,7 +365,7 @@ async function restore(file) {
     // ahead of a clock that was corrected, and every page would drop a lower one as stale), and with the slots' stream IDs blanked:
     // they were true when the file was saved, not now.
     const heldRev = cur.kind === 'state' ? Number(cur.state && cur.state.rev) || 0 : 0;
-    const { rev: _r, writer: _w, schemaVersion: _s, ...rest } = checked.payload;
+    const { rev: _r, writer: _w, schemaVersion: _s, ...rest } = GRRoleSession.snapshot(checked.payload);
     const payload = { ...rest, slots: checked.payload.slots.map((s) => ({ ...s, streamID: '' })), schemaVersion: SUPPORTED_SCHEMA, rev: Math.max(Date.now(), heldRev + 1), writer: 'backup' };
     const curLine = cur.kind === 'state' ? summarize(cur.state)
       : cur.kind === 'empty' ? 'nothing saved yet'

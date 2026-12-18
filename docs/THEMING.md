@@ -81,6 +81,11 @@ plate only for guests you've written up (docs/PROTOCOL.md, `directoryAutoAdd`).
 
 ![nameplate](nameplate.png)
 
+For a role camera use the same role and seat in the standalone plate URL, e.g.
+`nameplate.html?role=commentator&seat=2&align=left`. The plate follows each new
+occupant and disappears while that seat is open or reserved for a reconnect.
+All styling options work with either selector.
+
 The plate look lives in
 `overlay/nameplate-shared.js` and routes everything through `var(--np-*,
 fallback)`:

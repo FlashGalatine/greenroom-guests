@@ -2,7 +2,7 @@
 // states is the newer. Shared by control.html and director-min.html (both load it from this folder; verify.mjs runs it on its own).
 //
 // vdo.state carries three bookkeeping fields next to the config (docs/PROTOCOL.md):
-//   schemaVersion  2: a page that reads a higher one shows "reload this page" and pushes nothing
+//   schemaVersion  3: a page that reads a higher one shows "reload this page" and pushes nothing
 //   rev            a number that grows with every push: max(Date.now(), highest rev received + 1, this page's last rev + 1), chosen
 //                  only when the push is really sent (a push that could not be sent uses none)
 //   writer         a random id per page load, so two pages that stamp the same rev can still be told apart
@@ -25,7 +25,7 @@
 (function () {
   'use strict';
   const META = ['schemaVersion', 'rev', 'writer'];
-  const SCHEMA_VERSION = 2;
+  const SCHEMA_VERSION = 3;
 
   const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
   function canonical(v) {

@@ -2,6 +2,7 @@
 // and director-min.html (both load it from this folder). It owns:
 //   • the poll: a tick from a dedicated Web Worker (a hidden or throttled page keeps polling every 2.5 s; it falls back
 //     to setInterval where Workers are unavailable), posted to the frame with targetOrigin '*' (the body holds no secret)
+//   • an extra poll when VDO stops receiving a peer's stream. Only the roster can confirm a departure.
 //   • who may answer: only the iframe's own window, from the director's origin, the cdn-backup failover origin, or an
 //     origin a test adds (window.__VDO_DIRECTOR_EXTRA_ORIGINS)
 //   • whether a reply is understood (VdoParse.guestListOk), so a renamed field never reads as "an empty room"
@@ -15,6 +16,7 @@
 (function () {
   'use strict';
   const BACKUP_ORIGIN = 'https://cdn-backup.vdo.ninja';
+  const DISCONNECT_POLL_GAP_MS = 250;
 
   // o: { iframe, base, cib, extraOrigins, now, pollMs, firstProbeMs, silentMs, retryAfterMs, backoffMs, hintMs,
   //      makeTicker(fn, ms) → { stop() }, setTimeout, hooks: { connecting, reply(roster, rawReply), unrecognised, silent, hint, retrying(n), owner(isOwner) } }
@@ -63,6 +65,28 @@
       } catch (_) { /* iframe not ready yet */ }
     }
 
+    // A receive connection can disappear while the guest stays in the room.
+    // Ask immediately, combining a burst of further notices into one follow-up.
+    // A hint alone never touches liveness, guest IDs or reconnect timers.
+    function checkDeparture() {
+      if (sess.departurePending) return;
+      const t = now();
+      const wait = (sess.nextDepartureCheck || 0) - t;
+      if (wait <= 0) {
+        sess.nextDepartureCheck = t + DISCONNECT_POLL_GAP_MS;
+        post();
+        return;
+      }
+      const current = sess;
+      current.departurePending = true;
+      timeout(() => {
+        if (!url || current !== sess) return;
+        current.departurePending = false;
+        current.nextDepartureCheck = now() + DISCONNECT_POLL_GAP_MS;
+        post();
+      }, wait);
+    }
+
     // One tick: ask, then judge how long it has been quiet.
     function tick() {
       if (!url) return;
@@ -102,8 +126,10 @@
       // vdo.ninja says whether this director owns the room: {action:'director', value:false} when another director got there first.
       // Information only (a guestList from it is still read): the page may show it, and decides nothing from it (GRN-94).
       if (d && typeof d === 'object' && d.action === 'director' && typeof d.value === 'boolean') { if (hooks.owner) hooks.owner(d.value); return; }
-      if (!d || typeof d !== 'object' || !('guestList' in d)) return;
+      if (!d || typeof d !== 'object') return;
       if (typeof d.cib === 'string' && d.cib !== tag()) return; // asked of an earlier load of the frame
+      if (d.action === 'view-connection' && d.value === false) { checkDeparture(); return; }
+      if (!('guestList' in d)) return;
       lastReplyAt = now(); answered = true;
       retryN = 0; nextRetryAt = 0; wasSilent = false;
       if (!VdoParse.guestListOk(d)) { if (hooks.unrecognised) hooks.unrecognised(d); return; }
@@ -143,7 +169,7 @@
     }
 
     return {
-      start, stop, tick, nudge, onMessage,
+      start, stop, tick, nudge, onMessage, requestRoster: post,
       get sess() { return sess; },
       get url() { return url; },
       get lastReplyAt() { return lastReplyAt; },
