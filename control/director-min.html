@@ -259,6 +259,7 @@
     // A saved config from a newer Greenroom than this page: follow it, but never push over it.
     const sv = Number(v.schemaVersion);
     schemaTooNew = Number.isFinite(sv) && sv > SCHEMA_VERSION;
+    const wasDesignated = isDesignated();
     cfg = {
       enabled: !!v.enabled,
       room: String(v.room ?? ''),
@@ -275,6 +276,7 @@
       alwaysOnDirector: v.alwaysOnDirector === 'director-min' ? 'director-min' : '',
       extra: GRDir.extraFields(v, TOP_KEYS), // unknown top-level fields pass through (never rev/writer)
     };
+    if (wasDesignated !== isDesignated()) GRRoleSession.handoff(directorLoop.sess);
     const dropped = GRVdoUrl.sanitizeViewFlags(cfg.viewFlags).dropped;
     flagsNote = dropped.length ? 'view flags ignored by the overlay: ' + dropped.join(', ') : '';
     return true;

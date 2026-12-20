@@ -22,6 +22,11 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
 - **Release guest** frees an occupied or reconnecting role slot and checks
   for a waiting replacement right away. The guest stays in VDO with auto-fill
   turned off for this show. Their saved role and pin stay intact.
+- Add `&discordSlot=4` to a role source to show Guest 4 when the seat is free.
+  Discord avatars and nameplates follow voice channel membership. Leaving
+  clears the slot and rejoining restores it, even if the guest is muted.
+- The backup tool stops before saving or replacing a configuration from a
+  newer Greenroom version to avoid losing settings it cannot read.
 - Refresh the dock, director-min and overlays together before editing. The
   updated pages read older configurations and write schema 3. Existing
   numbered URLs still work. No Streamer.bot actions need to be re-pasted.

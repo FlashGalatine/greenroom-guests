@@ -131,6 +131,23 @@ for (const bad of [undefined, null, false, true, '', '0', '5', [0], -1, 0.5, 61,
   assert.deepEqual(poll(10001, A, B), ['bravo']);
 }
 
+// Another stream using a pinned guest's label cannot preserve their queue
+// position through a departure or reserve it before the pinned feed arrives.
+{
+  const cfg = desk(seat(1));
+  cfg.directory[0].rolePushID = 'alpha';
+  cfg.roleReconnectSeconds = 1;
+  const poll = director(cfg);
+  const other = guest('ALPHA', 'other');
+  assert.deepEqual(poll(0, A, B), ['alpha']);
+  assert.deepEqual(poll(100, other, B), ['']);
+  assert.deepEqual(poll(1100, other, A, B), ['bravo']);
+
+  const fresh = director({ ...cfg, roleSlots: [seat(1)] });
+  assert.deepEqual(fresh(0, other), ['']);
+  assert.deepEqual(fresh(100, other, B, A), ['bravo']);
+}
+
 // A cold director may report an empty room or a newcomer first. Only a
 // freshly confirmed guest should disappear immediately on a missing poll.
 {

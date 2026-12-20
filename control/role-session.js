@@ -83,6 +83,14 @@
     return out;
   }
 
+  // The previous director may have seen a different queue and different
+  // departures. A handoff starts fresh without restarting a warm iframe's
+  // settle window. The next roster establishes the order and any new holds.
+  function handoff(sess) {
+    sess.roles = { startedAt: sess.startedAt };
+    sess.rolePreview = { startedAt: sess.startedAt };
+  }
+
   function update(cfg, roster, sess) {
     if (!cfg.roleSlots.length) { delete sess.roles; return; }
     if (!cfg.enabled || !cfg.room) {
@@ -97,5 +105,5 @@
       : GRRoles.prune(input);
   }
 
-  globalThis.GRRoleSession = { directory, clearOverrides, broadcast, snapshot, update };
+  globalThis.GRRoleSession = { directory, clearOverrides, broadcast, snapshot, handoff, update };
 })();

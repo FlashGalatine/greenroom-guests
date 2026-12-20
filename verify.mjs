@@ -4059,6 +4059,20 @@ async function main() {
     check('backup restore strips temporary roles and live role cameras even from a hand-made file',
       roleRestore.code === 0 && cleanRoles((await (await fetch(`${BASE}/mock/state`)).json()).vdo), roleRestore.out);
 
+    // A newer director may keep settings on each seat that this CLI cannot round-trip.
+    const newerState = { ...roleState, schemaVersion: 99, roleSlots: [{ ...roleState.roleSlots[0], sourcePolicy: 'pinned' }] };
+    mutator.events.drain();
+    mutator.doAction('VDO Push', { payload: JSON.stringify(newerState) });
+    await mutator.events.next(4000, byType('vdoninja:update'), 'newer live configuration');
+    const originalFile = await readFile(roleFile, 'utf8');
+    const newerSave = await runNode(['backup.mjs', 'save', roleFile, '--force'], bkEnv);
+    check('save refuses a newer live schema before replacing an existing backup',
+      newerSave.code !== 0 && /newer Greenroom/.test(newerSave.out) && await readFile(roleFile, 'utf8') === originalFile, newerSave.out);
+    const newerRestore = await runNode(['backup.mjs', 'restore', backupFile, '--yes', '--force'], bkEnv);
+    check('restore of a supported file cannot overwrite a newer live schema, even with --force',
+      newerRestore.code !== 0 && /newer Greenroom/.test(newerRestore.out)
+      && sameJson((await (await fetch(`${BASE}/mock/state`)).json()).vdo, newerState), newerRestore.out);
+
     const bogus = await runNode(['backup.mjs', 'restore', resolve(__dirname, '.verify-nope-missing.json'), '--yes'], bkEnv);
     check('restore of a missing/garbage file exits non-zero (refuses to push junk)', bogus.code !== 0, `code=${bogus.code}`);
     mutator.close();

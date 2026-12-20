@@ -187,7 +187,8 @@ to keep a file copy:
   they were true on the day the file was saved: a running director puts the live ones back within a few seconds, so
   have the dock open, or the `director-min` source running), and says whether Streamer.bot confirmed it. `--force`
   accepts a raw `vdo.state` payload with no `kind` (and `save` over an existing file). A snapshot saved as UTF-16
-  by Notepad or PowerShell is read too.
+  by Notepad or PowerShell is read too. If Streamer.bot holds a newer configuration version,
+  both save and restore stop before writing anything, even with `--force`. Update Greenroom first.
   Put flags after a `--` (npm swallows a bare `--url`; the tool refuses to run when it sees that):
   `npm run backup -- --url ws://127.0.0.1:8081/`. `SB_WS_URL` / `SB_WS_PORT` also point it at a non-default SB.
 

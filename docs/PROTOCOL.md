@@ -221,7 +221,9 @@ NOT replay after an SB restart; the sidecar re-pushes on reconnect.
   A role seat with a label and an empty stream ID is reserved for a reconnect.
   The designated director assigns eligible cameras on fresh VDO polls.
   Other editors can revoke an ineligible assignment. The waiting order and
-  reconnect timers live in memory for each director load.
+  reconnect timers live in memory for each director load. A change of
+  designated director resets both. The next roster establishes the new
+  waiting order without restarting the iframe's startup window.
 - **Discord fallback.** Both role URLs accept an optional `discordSlot` from
   1 to 4, for example `?role=winner&seat=1&discordSlot=4`. An absent or
   vacant role seat (empty label and stream ID) can display that numbered
@@ -250,7 +252,8 @@ NOT replay after an SB restart; the sidecar re-pushes on reconnect.
   the response. No command is sent to the guest's VDO connection.
 - **Directory roles.** `role` is saved. `broadcastRole` takes precedence,
   with `"-"` meaning no automatic seat and absence meaning inherit.
-  `rolePushID` restricts placement to a specific stream. All are optional.
+  `rolePushID` restricts placement to a specific stream. Another stream with
+  the same label cannot hold the pinned guest's place in line. All are optional.
   The role matcher requires a unique, exact, trimmed VDO label. Discord
   names and the nameplate fallback rules never grant a camera assignment.
   A numbered webcam takes precedence over a matching automatic slot.

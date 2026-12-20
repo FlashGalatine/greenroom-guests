@@ -38,6 +38,51 @@ export async function verifyRoleRender({ browser, startExtra, newPage, slot, che
       { vdoLabel: 'DELTA', displayName: 'Delta Prime', role: 'commentator' },
     ],
   };
+  // The two iframes keep polling across a handoff. The previous controller's
+  // missing timestamp and waiting order must not survive its return to duty.
+  {
+    const room = 'role-handoff';
+    prod.doAction('VDO Push', { payload: JSON.stringify({
+      ...seed, room, slots: [slot(1), slot(2), slot(3), slot(4)],
+      roleSlots: [{ role: 'commentator', seat: 1 }],
+      directory: [{ ...seed.directory[0], role: 'commentator' }, ...seed.directory.slice(1)],
+    }) });
+    await state('R24handoff1: seeded a single seat', (v) => v.room === room);
+    const panel = await makePage(), other = await makePage();
+    await panel.goto(api.base + '/control/control.html?sbport=' + ws);
+    await state('R24handoff2: ALPHA is on air with BRAVO waiting', saved);
+    const source = panel.frames().find((f) => f.url().includes('/mock/vdo-director.html'));
+    const bravo = { label: 'BRAVO', streamID: 'bbb222' };
+    await source.evaluate((gl) => {
+      window.__setRoster(gl);
+      parent.postMessage({ guestList: gl }, location.origin);
+    }, { 1: bravo });
+    const held = (v) => v.roleSlots[0].label === 'ALPHA' && !v.roleSlots[0].streamID;
+    await state('R24handoff3: the dock starts a hold', held);
+    await panel.setChecked('#vdoAlwaysOn', true);
+    await other.goto(api.base + '/control/director-min.html?sbport=' + ws);
+    await state('R24handoff4: ALPHA rejoins under director-min', (v) => v.alwaysOnDirector && saved(v));
+    await panel.locator('.role-seat .occupied').waitFor();
+    // Age the first hold and the iframe past the ten-second startup window.
+    await panel.clock.setFixedTime(new Date(Date.now() + 20000));
+    await source.evaluate((gl) => window.__setRoster(gl), { 1: { label: 'CHARLIE', streamID: 'ccc333' }, 2: bravo });
+    await panel.setChecked('#vdoAlwaysOn', false);
+    await state('R24handoff5: a warm dock starts a new hold on the next departure',
+      (v) => !v.alwaysOnDirector && held(v), 4000);
+    await panel.fill('#roleReconnectSeconds', '0');
+    await panel.locator('#roleReconnectSeconds').blur();
+    await state('R24handoff6: the first waiter after handoff wins over the old queue',
+      (v) => occupant(v, 'commentator') === 'ccc333', 4000);
+    // Hand back once more, this time with no reconnect window. The always-on
+    // director must drop its old BRAVO-first queue when it adopts the change.
+    await other.clock.setFixedTime(new Date(Date.now() + 20000));
+    const otherFrame = other.frames().find((f) => f.url().includes('/mock/vdo-director.html'));
+    await otherFrame.evaluate((gl) => window.__setRoster(gl), { 1: { label: 'DELTA', streamID: 'ddd444' }, 2: bravo });
+    await panel.setChecked('#vdoAlwaysOn', true);
+    await state('R24handoff7: warm director-min uses the new roster order immediately',
+      (v) => v.alwaysOnDirector && occupant(v, 'commentator') === 'ddd444', 4000);
+    await Promise.all([panel.close(), other.close()]);
+  }
   prod.doAction('VDO Push', { payload: JSON.stringify(seed) });
   await state('R24a: seeded the offline room', (v) => v.room === seed.room);
   const dock = await makePage();

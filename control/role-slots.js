@@ -89,10 +89,14 @@
     for (const guest of list(roster)) {
       const label = text(guest?.label), id = text(guest?.streamID);
       if (!label || !id) continue;
-      if (!streams.has(label)) streams.set(label, new Set());
-      streams.get(label).add(id);
       // An ID claimed by two labels is ambiguous too.
       owners.set(id, owners.has(id) && owners.get(id) !== label ? null : label);
+      // Count every ID claim above, but only the pinned feed can establish
+      // or keep that guest's place in the queue.
+      const pin = entries.get(label)?.pin;
+      if (pin && id !== pin) continue;
+      if (!streams.has(label)) streams.set(label, new Set());
+      streams.get(label).add(id);
     }
     // VDO can reorder its list on every reply. Only arrivals take their
     // order from this reply. A waiter who left and returned joins the tail.

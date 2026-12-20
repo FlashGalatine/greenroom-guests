@@ -246,6 +246,24 @@ async function readCurrent(sb) {
   return { kind: 'state', state: stateOf(d), oldWire: d.vdoninjaJson === undefined };
 }
 
+function schemaProblem(state, source) {
+  const sv = Number(state.schemaVersion);
+  if (Number.isFinite(sv) && sv > SUPPORTED_SCHEMA) {
+    return `${source} comes from a newer Greenroom (schemaVersion ${sv}) than this tool understands (${SUPPORTED_SCHEMA}). Update Greenroom first.`;
+  }
+}
+
+// Both save and restore snapshot the live seats. An older tool could silently
+// drop newer seat settings, including from the pre-restore recovery copy.
+async function readForBackup(sb) {
+  const cur = await readCurrent(sb);
+  if (cur.kind === 'state') {
+    const problem = schemaProblem(cur.state, 'the saved config');
+    if (problem) die(problem + ' Nothing was changed.');
+  }
+  return cur;
+}
+
 // A temp file next to the target, flushed, then renamed over it: a crash never leaves half a snapshot.
 async function writeAtomic(out, text) {
   await mkdir(dirname(out), { recursive: true });
@@ -266,7 +284,7 @@ async function save(file) {
   const sb = await connect(URL_ARG);
   console.log(`peer:   ${describePeer(sb.peer)}`);
   try {
-    const cur = await readCurrent(sb);
+    const cur = await readForBackup(sb);
     if (cur.kind === 'empty') die('Streamer.bot has no vdo.state saved yet — nothing to back up. Open the control page and set a room or add a guest first (it pushes on the first edit).');
     if (cur.kind === 'error') {
       // Streamer.bot's own date parse can refuse to broadcast a state (an old VDO Sync pastes it into the frame as an object).
@@ -326,8 +344,8 @@ function checkSnapshot(parsed) {
   if (typeof payload.room !== 'string') return { problem: 'the room in that file is not text, so it cannot be a Greenroom config.' };
   if (!Array.isArray(payload.slots)) return { problem: 'that file has no slots list — it does not look like a vdo.state snapshot.' };
   if (!Array.isArray(payload.directory)) return { problem: 'that file has no directory list — it does not look like a vdo.state snapshot.' };
-  const sv = Number(payload.schemaVersion);
-  if (Number.isFinite(sv) && sv > SUPPORTED_SCHEMA) return { problem: `that file comes from a newer Greenroom (schemaVersion ${sv}) than this tool understands (${SUPPORTED_SCHEMA}). Update Greenroom first.` };
+  const problem = schemaProblem(payload, 'that file');
+  if (problem) return { problem };
   const badSlot = payload.slots.findIndex((x) => !isPlain(x));
   if (badSlot !== -1) return { problem: `slot entry ${badSlot + 1} is not an object, so the page would drop or mangle it. Fix the file.` };
   // A Discord ID is 17-19 digits: JSON.parse rounds it when it is written as a number, so the digits are already wrong.
@@ -359,7 +377,7 @@ async function restore(file) {
   const sb = await connect(URL_ARG);
   console.log(`peer:   ${describePeer(sb.peer)}`);
   try {
-    const cur = await readCurrent(sb);
+    const cur = await readForBackup(sb);
     // The file is pushed as a NEW write (control/vdo-rev.js): stamped as this tool's (writer "backup", which every director reads as a
     // request to put the live IDs back), with a rev above BOTH the clock and the rev the saved state holds now (a stored rev can be
     // ahead of a clock that was corrected, and every page would drop a lower one as stale), and with the slots' stream IDs blanked:

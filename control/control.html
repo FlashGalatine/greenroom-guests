@@ -673,6 +673,7 @@
     // A saved config from a newer Greenroom than this page: show it, but never push over it.
     const sv = Number(v.schemaVersion);
     schemaTooNew = Number.isFinite(sv) && sv > SCHEMA_VERSION;
+    const wasDesignated = isDesignated();
     cfg = {
       enabled: !!v.enabled,
       room: String(v.room ?? ''),
@@ -689,6 +690,7 @@
       alwaysOnDirector: v.alwaysOnDirector === 'director-min' ? 'director-min' : '',
       extra: GRDir.extraFields(v, TOP_KEYS), // unknown top-level fields pass through (never rev/writer)
     };
+    if (wasDesignated !== isDesignated()) GRRoleSession.handoff(directorLoop.sess);
     legacyNoAV = !!(v.invite && typeof v.invite === 'object' && !('askName' in v.invite) && (v.invite.noVideo || v.invite.noAudio));
     return true;
   }
@@ -2492,6 +2494,7 @@
     const prev = cfg.alwaysOnDirector;
     const ran = operatorAction(() => {
       cfg.alwaysOnDirector = els.alwaysOn.checked ? 'director-min' : '';
+      if (cfg.alwaysOnDirector !== prev) GRRoleSession.handoff(directorLoop.sess);
       cfg.roleSession = ''; // hand off active overrides to the new director
       adoptedForeign = false; corrPolls = 0;
       assembleAndPush(false, true);
@@ -2859,7 +2862,7 @@
           cfg.roleSlots = cfg.roleSlots.filter((x) => x.role !== s.role || x.seat !== s.seat);
           assembleAndPush(false);
           renderDirectory();
-        }, s.label ? 'Remove ' + title + '? Its OBS source will go blank.' : '')).className = 'remove';
+        }, s.label ? 'Remove ' + title + '? The camera will disappear. Sources with a Discord fallback may show the assigned voice guest.' : '')).className = 'remove';
         return row;
       });
       $('roleSlots').replaceChildren(...rows);
