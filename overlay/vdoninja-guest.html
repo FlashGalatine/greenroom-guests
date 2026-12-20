@@ -6,6 +6,7 @@
 <!--
   Greenroom guest slot — one OBS Browser Source per slot:
     http://127.0.0.1:7474/greenroom-overlay/vdoninja-guest.html?slot=1   (…2, 3, 4)
+    http://127.0.0.1:7474/greenroom-overlay/vdoninja-guest.html?role=commentator&seat=1
   Add each slot source ONCE and reuse it in other scenes with Add Existing / Paste (Reference), never a new source or
   Paste (Duplicate): every copy is one more viewer, and one more full stream for the guest's PC to send.
 
@@ -14,7 +15,8 @@
   secure-context (localhost http) parent or it renders black, and file:// sources
   also ignore ?slot=/?sbport= URL params.
 
-  Two source modes per slot (chosen in control/control.html):
+  Role seats show webcams. Add &discordSlot=1 to show Guest 1 in Discord mode
+  when the role is vacant. Numbered slots have two modes (chosen in control/control.html):
     • webcam  — a VDO.ninja solo view of the guest bound to this slot.
     • discord — a placeholder showing the bound Discord user's avatar, lit up when
                 they speak (fed by the Discord bridge sidecar).
@@ -44,18 +46,9 @@
 (function () {
   'use strict';
 
-  // The slot is 1 to 4, written exactly (no ?slot means slot 1). Anything else (slot=5, slot=abc, slot=2x) is 0: this source shows nothing and
-  // says so in the console (and on the page with ?sbdebug=1), instead of quietly showing slot 1 (GRN-144).
-  function resolveSlot() {
-    const q = new URLSearchParams(location.search);
-    const raw = window.__VDO_SLOT !== undefined ? String(window.__VDO_SLOT).trim() : q.has('slot') ? String(q.get('slot') ?? '').trim() : '1';
-    if (/^[1-4]$/.test(raw)) return Number(raw);
-    console.warn('[greenroom] this guest slot source has a bad slot (' + JSON.stringify(raw) + '): use ?slot=1 to 4. It shows nothing.');
-    return 0;
-  }
-  const SLOT = resolveSlot();
-
   const Q = new URLSearchParams(location.search);
+  const SLOT = GRNameplate.parseSlot(Q, window.__VDO_SLOT);
+  if (!SLOT) GRNameplate.warnBadSlot(Q);
   const NP_ON = Q.get('nameplate') !== '0'; // lower-third on by default
   const NP_POS = ['bl', 'br', 'tl', 'tr'].includes(Q.get('nppos')) ? Q.get('nppos') : 'bl';
   const NP_ACCENT = GRNameplate.accentTriplet(Q.get('npaccent'));
@@ -114,28 +107,8 @@
   }
 
   let lastUrl = '';
-  let lastVdo = null;       // latest vdoninja config payload (slots, room, flags…)
-  let lastDiscord = null;   // latest discord voice feed { channelId, users:{…} }
   let dpfpUserId = '';      // the user id currently shown (for onerror fallback)
   let dpfpWantUrl = '';     // the picture last asked for (a failed one is not asked for again on every update)
-
-  // Feed liveness (GRN-34): the bridge pushes at least every `hb` ms; three missed beats and the feed is stale, which means nobody speaks.
-  // A payload without `hb` (an older bridge, a single replayed push) is never stale. Timing uses the page's monotonic clock (a step of the
-  // system clock changes nothing); hb counts only as a number, between a floor and a ceiling; age only as a number, between 0 and three
-  // heartbeats (the same rules as the roster's, overlay/discord-roster.html).
-  const HB_FLOOR = 1000;
-  const HB_CEIL = 60000;
-  let fed = false;
-  let lastFeedAt = 0;
-  let wasStale = false;
-  const feedHb = () => { const h = lastDiscord && lastDiscord.hb; return typeof h === 'number' && Number.isFinite(h) && h > 0 ? Math.min(HB_CEIL, Math.max(HB_FLOOR, h)) : 0; };
-  const isStale = () => { const hb = feedHb(); return hb > 0 && fed && performance.now() - lastFeedAt > 3 * hb; };
-  const noteFeed = (msg) => {
-    const a = msg && msg.age;
-    const age = typeof a === 'number' && Number.isFinite(a) ? Math.max(0, Math.min(a, 3 * feedHb())) : 0;
-    fed = true;
-    lastFeedAt = performance.now() - age;
-  };
 
   // A missing/broken avatar image falls back to the user's default embed avatar, and the real one is tried again a minute later.
   dpfpImg.addEventListener('error', () => {
@@ -170,29 +143,17 @@
     return 'https://cdn.discordapp.com/embed/avatars/' + idx + '.png';
   }
 
-  function slotFor(v) {
-    const slots = v && Array.isArray(v.slots) ? v.slots : [];
-    return slots.find((s) => s && Number(s.slot) === SLOT) || null;
-  }
-
-  function render() {
-    if (SLOT === 0) { // a bad ?slot: nothing (see resolveSlot), and with ?sbdebug=1 a hint on the page
+  function render(lastVdo, voice) {
+    if (!SLOT) {
       frame.style.display = 'none'; dpfp.hidden = true;
-      if (Q.get('sbdebug') === '1' && !document.getElementById('slothint')) {
-      const h = document.createElement('div');
-      h.id = 'slothint';
-      h.style.cssText = 'position:fixed;left:8px;right:8px;top:8px;padding:8px 10px;background:rgba(0,0,0,.75);color:#ffb454;font:14px/1.4 Consolas,monospace;border:1px solid #ffb454;z-index:10';
-      h.textContent = 'Bad slot in this source\'s URL: use ?slot=1 to 4. It shows nothing.';
-      document.body.appendChild(h);
-      }
       return;
     }
-    const mine = slotFor(lastVdo);
-    if (mine && mine.mode === 'discord') renderDiscord(mine);
+    const mine = GRNameplate.slotFor(lastVdo, SLOT);
+    if (mine && mine.mode === 'discord') renderDiscord(mine, voice);
     else renderWebcam(lastVdo, mine);
     // setEntry is signature-deduped, so the ~10/s voice feed never restarts the
     // social rotator mid-cycle.
-    if (plate) plate.setEntry(GRNameplate.resolvePlateEntry(lastVdo, SLOT));
+    if (plate) plate.setEntry(GRNameplate.resolvePlateEntry(lastVdo, SLOT, voice));
   }
 
   function renderWebcam(v, mine) {
@@ -214,77 +175,36 @@
     }
   }
 
-  function renderDiscord(mine) {
+  function renderDiscord(mine, voice) {
     showInsecure(false);
     // Blank + hide the iframe so its WebRTC viewer tears down (no phantom video).
     if (lastUrl !== 'about:blank') { frame.src = 'about:blank'; lastUrl = 'about:blank'; }
     frame.style.display = 'none';
     frame.style.transform = 'none';
 
-    const userId = mine && mine.discordUserId ? String(mine.discordUserId) : '';
-    if (!userId) {
-      // Slot is in Discord mode but no user picked yet — show nothing.
+    const userId = String(mine.discordUserId ?? '').replace(/\D/g, '');
+    const u = GRNameplate.voiceMember(voice, userId);
+    if (!u) {
       dpfp.hidden = true;
       dpfp.classList.remove('speaking');
       dpfpUserId = '';
       dpfpWantUrl = '';
+      dpfpImg.removeAttribute('src');
       return;
     }
 
     dpfp.hidden = false;
     if (dpfpUserId !== userId) dpfpWantUrl = '';
     dpfpUserId = userId;
-    const stale = isStale();
-    wasStale = stale;
-    const users = lastDiscord && lastDiscord.users && typeof lastDiscord.users === 'object' && !Array.isArray(lastDiscord.users) ? lastDiscord.users : {};
-    const u = users[userId] && typeof users[userId] === 'object' ? users[userId] : null;
-
-    // Real PFP when the guest is in the call; default embed avatar otherwise.
-    const avatarUrl = (u && typeof u.avatarUrl === 'string' && u.avatarUrl) || defaultAvatar(userId);
+    // A member in the call may have no custom avatar.
+    const avatarUrl = (typeof u.avatarUrl === 'string' && u.avatarUrl) || defaultAvatar(userId);
     if (dpfpWantUrl !== avatarUrl) { dpfpWantUrl = avatarUrl; dpfpImg.src = avatarUrl; }
-
-    // Speaking only while the feed is live and the bot is in the channel (a stale feed, a bridge that gave up its voice connection, or one
-    // that is offline says nothing about who is speaking now).
-    const live = !stale && !!lastDiscord && !!lastDiscord.connected && !!lastDiscord.hostInChannel;
-    dpfp.classList.toggle('speaking', live && !!(u && u.speaking));
+    dpfp.classList.toggle('speaking', !!u.speaking);
     // The shared blink setting (the roster's too): off means a steady glow.
-    dpfp.classList.toggle('no-blink', !!(lastDiscord && lastDiscord.settings && lastDiscord.settings.neonBlink === false));
+    dpfp.classList.toggle('no-blink', voice.settings?.neonBlink === false);
   }
 
-  // The socket closed (Streamer.bot quit or restarted): nobody is "speaking" any more. Keep the
-  // avatars and the last feed; only the live speaking flags go.
-  window.addEventListener('svc:disconnect', () => {
-    if (lastDiscord && lastDiscord.users) {
-      for (const id of Object.keys(lastDiscord.users)) {
-        const u = lastDiscord.users[id];
-        if (u && typeof u === 'object') u.speaking = false;
-      }
-    }
-    render();
-  });
-
-  window.addEventListener('svc:message', (e) => {
-    const msg = e.detail;
-    if (!msg) return;
-    if (msg.type === 'sync') {
-      // Legacy StreamService shape; under Streamer.bot the VDO Sync action replays
-      // the two typed messages below instead. Kept for transport symmetry.
-      // Assign only the fields the message carries: a bare {type:'sync'} must not blank the slot.
-      if (msg.vdoninja !== undefined) lastVdo = msg.vdoninja || null;
-      if (msg.discordVoice !== undefined) { lastDiscord = msg.discordVoice || null; noteFeed(msg); }
-      render();
-    } else if (msg.type === 'vdoninja:update') {
-      lastVdo = msg.vdoninja || null;
-      render();
-    } else if (msg.type === 'discord:voice:update') {
-      lastDiscord = msg.discordVoice || null;
-      noteFeed(msg);
-      render();
-    }
-  });
-
-  // A feed that has just gone stale (the bridge died) redraws: the glow goes out.
-  setInterval(() => { if (isStale() !== wasStale) render(); }, 1000);
+  GRNameplate.watchGuest(render);
 })();
 </script>
 </body>

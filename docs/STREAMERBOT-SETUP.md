@@ -200,7 +200,7 @@ while the HTTP server is down does not show the page. A source may stay blank fo
 with growing delays, and not while it is hidden): use **Refresh cache of current page**; for a dock click
 **Retry** on its "failed to load" page.
 
-**Audio (the four guest-slot sources only).** In each guest-slot source's properties tick
+**Audio (numbered cameras and role cameras).** In each guest-slot source's properties tick
 **Control audio via OBS**, so the guest has a meter and a fader of their own in the mixer. To hear
 guests yourself, set that source's **Audio Monitoring** (Advanced Audio Properties) to **Monitor and
 Output** on a device that **Desktop Audio does not capture** (headphones on a second output):
@@ -316,7 +316,7 @@ drop the guest for good (undo with **Un-ignore removed**), or untick **auto-add
 guests** to stop inventing names at all — see docs/PROTOCOL.md for the
 `directoryAutoAdd` / `directoryIgnored` wire fields.
 
-Labels are matched ignoring case, `_` versus a space and vdo.ninja's HTML
+For nameplates on numbered slots, labels are matched ignoring case, `_` versus a space and vdo.ninja's HTML
 escaping (`Guest_One` is `Guest One`), and two labels that differ only in case
 can be two guests. A row you have **named yourself is never linked to a Discord
 user by name** (Discord names are self-chosen): when a voice user has the same
@@ -337,6 +337,101 @@ none can make way, the dock says the limit is reached. Entries you named or edit
 never make way, and neither does a row that holds socials. A row from before
 1.0.49 where you set only the label or the Discord ID still shows the badge and
 can make way: rename it to keep it.
+
+### Automatic role slots
+
+Use **Automatic role slots** to build a scene once and let Greenroom fill its
+cameras as people arrive. You can keep using the four numbered slots alongside them.
+
+1. Choose **Commentator** and click **+ Add slot** twice. The dock creates
+   Commentator 1 and Commentator 2. Other choices include Host, Speaker, Guest,
+   Winner and Volunteer. Typing a new role such as `desk analyst` creates
+   `desk-analyst` and makes it available in the directory.
+2. Use **Copy camera** on each row to add the two OBS Browser Sources to your
+   commentary scene. Use **Copy nameplate** if you want a standalone lower
+   third. For an interview scene you could use Host 1 and Winner 1 instead.
+   Each role and seat maps to the same guest in every scene where you use it.
+   Use **Add Existing** to reuse a camera and follow the audio instructions in §3.
+3. In **Nameplates & Guest Directory**, expand a guest and choose their exact
+   **vdo label** from the live picker. For someone who has yet to join,
+   use **+ Add guest** and enter their on-stream name and expected label.
+   Choose a **saved role**. It applies on the next director poll (normally 2.5 s)
+   and remains in the directory for future shows. Auto-added guests start unassigned.
+4. For a one-off change, set **this show** to a different role or **No auto-fill**.
+   **Use saved role** removes that person's override. **Clear overrides**
+   restores everyone's saved roles. These controls do not affect a manual
+   numbered camera or a Discord avatar.
+
+**Show a Discord avatar when a seat is empty.** In **Guest Slots**, set the
+numbered guest to **Discord** and pick the user. Append `&discordSlot=4`
+to the role camera and standalone nameplate URLs to use Guest 4, for example
+`?role=winner&seat=1&discordSlot=4`. Use 1 through 4 for the guest number.
+The avatar works with the VDO director off. The sidecar supplies the picture
+and speaking glow. The directory supplies the name and socials by Discord
+user ID. All three disappear when the guest leaves the channel and return
+when they rejoin. A muted guest still appears. Only a guest in the call
+without a usable picture gets a default Discord avatar.
+
+A live role camera takes priority. During a reconnect hold the source stays
+blank. When the seat becomes free, including after **Release guest**, the
+saved Discord guest appears if present in voice. Otherwise the position
+stays blank. A numbered webcam never fills in for a role camera.
+
+**Check the label before airing the camera.** Placement uses the exact VDO label
+including case, spaces and underscores. A guest can type somebody else's label.
+For a recurring guest, use the same fixed push ID in their personal invite and
+the directory's **role pin**. A different stream cannot take that assignment.
+A pin is a stream selector, not proof of identity. A shared live label needs a
+matching pin or a previously selected stream that is still present. Resolve
+duplicate directory labels before using them for roles.
+
+**When the seats fill up**, extra guests wait in the order the director first
+sees them. Existing occupants stay in place. A numbered webcam assignment
+has priority over auto-fill. Remove the numbered binding to let that camera
+join the queue.
+
+**Release guest** frees an occupied or reconnecting role slot in one click.
+The guest can stay in VDO. Greenroom sets **this show** to **No auto-fill**
+for that guest, skips the reconnect window and asks the designated director
+to check the queue immediately. The next eligible guest of the same role
+takes over. If nobody is waiting or the director is unreachable, the slot
+stays open until a fresh roster supplies a match. The OBS source URLs,
+saved role and role pin stay the same.
+
+To bring someone back this broadcast, open their Guest Directory entry and
+set **this show** to **Use saved role** or choose a temporary role. They can
+take a free seat without rejoining VDO. **Clear overrides** also makes all
+released guests eligible again. Use **Remove** only to delete a slot.
+
+**Reconnect window** in **Automatic role slots** controls how long a guest
+can reclaim a seat. Enter a whole number from 0 to 60 seconds and press Enter
+or click away. The setting defaults to 10 seconds and is saved for all role
+slots, including those managed by the always-on director.
+
+The timer starts when a VDO roster first reports the guest missing. Their
+picture and nameplate disappear then. Set **0** for the next waiting guest
+to take over on that same poll. With a positive window, the first poll at
+or after expiry releases the seat. Changing the window applies to an existing
+reservation on the next poll. VDO can take time to report a departure, and
+a missed poll alone never releases a seat.
+
+**For quick handoffs**, ask guests to use **Hang Up** in VDO.ninja before
+closing the tab. Greenroom checks the guest list immediately when the director
+receives a [disconnect notification](https://docs.vdo.ninja/guides/iframe-api-documentation/detecting-user-joins-disconnects).
+With the reconnect window at **0**, a waiting guest can take over as soon as
+that list confirms the departure. Closing the tab or losing connectivity can
+delay the notification by several seconds. The replacement video also needs
+time to connect.
+
+**Ending a show.** Keep the designated director running. It clears overrides
+when it receives [the OBS browser stop event](https://github.com/obsproject/obs-browser#register-for-event-callbacks)
+or [Streamer.bot's OBS stop event](https://docs.streamer.bot/api/websocket/events/obs/streaming-stopped).
+If neither is available, use **Clear overrides** at wrap. Disabling the director,
+changing the saved room or password and importing a config also clear them.
+A refresh in the same tab keeps active overrides when session storage is available.
+Opening a fresh designated director session discards overrides claimed by the
+previous one, so restarting OBS mid-show may require reapplying them. With
+director-min designated, the dock can close and reopen without ending the show.
 
 ## 5. The Discord bridge sidecar (optional)
 

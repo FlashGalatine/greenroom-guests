@@ -9,6 +9,28 @@ collects every change in between. Commit hashes and landing dates are noted for
 traceability. Each release is tagged `v<version>` on its Release commit; the
 tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
 
+## [Unreleased]
+
+- The Guest Directory now supports saved VDO roles, temporary broadcast
+  overrides and optional fixed push IDs. Automatic role slots provide reusable
+  camera and nameplate sources and a waiting list. The reconnect window is
+  adjustable from 0 to 60 seconds and defaults to 10. Set it to 0 to fill a
+  vacancy as soon as VDO reports the departure.
+- The dock and always-on director now check the guest list when VDO.ninja
+  reports a disconnected feed. Using **Hang Up** lets guests release their
+  seats faster. Regular polling continues if the notification is missed.
+- **Release guest** frees an occupied or reconnecting role slot and checks
+  for a waiting replacement right away. The guest stays in VDO with auto-fill
+  turned off for this show. Their saved role and pin stay intact.
+- Add `&discordSlot=4` to a role source to show Guest 4 when the seat is free.
+  Discord avatars and nameplates follow voice channel membership. Leaving
+  clears the slot and rejoining restores it, even if the guest is muted.
+- The backup tool stops before saving or replacing a configuration from a
+  newer Greenroom version to avoid losing settings it cannot read.
+- Refresh the dock, director-min and overlays together before editing. The
+  updated pages read older configurations and write schema 3. Existing
+  numbered URLs still work. No Streamer.bot actions need to be re-pasted.
+
 ## [1.0.114] — 2026-11-19
 
 Two fixes to the join schedule of 1.0.112, found in the review of its pull request. 1.0.112 was tagged but never merged or installed.

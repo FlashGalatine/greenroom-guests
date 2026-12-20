@@ -38,6 +38,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { chromium } from 'playwright-core';
+import { verifyRoleRender } from './tools/verify-role-render.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const HTTP_PORT = Number(process.env.SB_HTTP_PORT) || 7476;
@@ -184,7 +185,8 @@ async function main() {
     // RENDER_ONLY=conn runs just the connection scenarios (R10+), skipping R1-R9.
     const ONLY = process.env.RENDER_ONLY || '';
     // RENDER_ONLY=labels runs just the guest-label scenarios (R11, R12); RENDER_ONLY=roster just R13; RENDER_ONLY=gestures just R14; RENDER_ONLY=directory just R15; RENDER_ONLY=urls just R16; RENDER_ONLY=invite just R17; RENDER_ONLY=identity just R18; RENDER_ONLY=revision just R19.
-    if (ONLY && ONLY !== 'conn' && ONLY !== 'labels' && ONLY !== 'roster' && ONLY !== 'gestures' && ONLY !== 'directory' && ONLY !== 'urls' && ONLY !== 'invite' && ONLY !== 'identity' && ONLY !== 'revision' && ONLY !== 'liveness' && ONLY !== 'discordctl' && ONLY !== 'sbauth' && ONLY !== 'schedule') throw new Error(`RENDER_ONLY=${ONLY}: the supported values are 'conn', 'labels', 'roster', 'gestures', 'directory', 'urls', 'invite', 'identity' and 'revision' (or leave it unset)`);
+    const suites = ['conn', 'labels', 'roster', 'gestures', 'directory', 'urls', 'invite', 'identity', 'revision', 'liveness', 'discordctl', 'sbauth', 'schedule', 'roles'];
+    if (ONLY && !suites.includes(ONLY)) throw new Error(`RENDER_ONLY=${ONLY}: choose ${suites.join(', ')} (or leave it unset)`);
     // Free, OS-assigned ports: never a fixed one that another tool on the PC may hold.
     const freePort = () => new Promise((res, rej) => {
       const s = createNetServer();
@@ -910,7 +912,9 @@ async function main() {
     // R8c: GRN-60's interim guard on the error pill: a vdo:error names the date-shaped entry.
     const DATE_LABEL = '2026-11-07T10:30:00';
     const dateProd = await producer(fresh.ws);
-    dateProd.doAction('VDO Push', { payload: JSON.stringify({ ...SEED_SAVED,
+    // R8b left a Discord roster behind. Auto-adding it would send another
+    // good VDO update, which dismisses the action error under test.
+    dateProd.doAction('VDO Push', { payload: JSON.stringify({ ...SEED_SAVED, directoryAutoAdd: false,
       directory: [{ vdoLabel: DATE_LABEL, discordUserId: '', displayName: DATE_LABEL, socials: [] },
         { vdoLabel: 'alpha', discordUserId: '', displayName: 'Alpha Prime', socials: [] }] }) });
     await sleep(300);
@@ -993,8 +997,8 @@ async function main() {
       { vdoLabel: 'A', displayName: 'Alpha' }, { vdoLabel: 'B', displayName: 'Bravo' }, { vdoLabel: 'C', displayName: '' }] });
     check('R9b: the confirm counts the entries that will survive sanitising, and says how many are dropped',
       r.length === 1 && r[0].type === 'confirm' && /2 guest entr/.test(r[0].msg) && /1\D{0,40}dropped|dropped\D{0,40}1/i.test(r[0].msg), JSON.stringify(r));
-    r = await importObj({ schemaVersion: 3, room: 'r', slots: [] });
-    check('R9b: a backup from a newer Greenroom (schemaVersion 3) is refused before the confirm, with a message',
+    r = await importObj({ schemaVersion: 4, room: 'r', slots: [] });
+    check('R9b: a backup from a newer Greenroom (schemaVersion 4) is refused before the confirm, with a message',
       r.length === 1 && r[0].type === 'alert' && /newer/i.test(r[0].msg), JSON.stringify(r));
     check('R9b: none of those imports pushed anything', pushesOf(await seeded.api.actions()).length === 0);
     await pgI.close();
@@ -1066,7 +1070,7 @@ async function main() {
     for (let i = 0; i < 40 && !resolvePush; i++) { resolvePush = savedPayloads(await ext.api.actions()).find((p) => p.slots && p.slots[0] && p.slots[0].streamID === 'aaa111'); if (!resolvePush) await sleep(250); }
     check('R9d: control.html keeps unknown top-level, slot, directory, social and invite fields through a resolution push', !!keeps(resolvePush), JSON.stringify(resolvePush));
     check('R9d: …and never copies the saved rev or writer: it stamps its own', noReserved(resolvePush) && !!resolvePush);
-    check('R9d: …and sends schemaVersion 2', !!resolvePush && resolvePush.schemaVersion === 2);
+    check('R9d: …and sends schemaVersion 3', !!resolvePush && resolvePush.schemaVersion === 3);
     await ext.api.clear();
     await pgP.fill('#vdoViewFlags', '&solo&edit-test');
     await pgP.click('#btnVdoSave');
@@ -1093,11 +1097,11 @@ async function main() {
     let minPush = null;
     for (let i = 0; i < 40 && !minPush; i++) { minPush = savedPayloads(await ext.api.actions()).find((p) => p.slots && p.slots[0] && p.slots[0].streamID === 'aaa111'); if (!minPush) await sleep(250); }
     check('R9d: director-min keeps the same unknown fields through its resolution push, and stamps its own rev/writer',
-      !!keeps(minPush) && noReserved(minPush) && minPush.schemaVersion === 2, JSON.stringify(minPush));
+      !!keeps(minPush) && noReserved(minPush) && minPush.schemaVersion === 3, JSON.stringify(minPush));
     await pgPm.close();
 
     // schemaVersion higher than the page knows: it adopts for display but stops pushing.
-    await reseed({ ...SEED_EXTRA, schemaVersion: 3 });
+    await reseed({ ...SEED_EXTRA, schemaVersion: 4 });
     const dlgV = [];
     const pgV = await newPage(browser, { width: 920, height: 1300 }, FIXED_DIR);
     pgV.on('dialog', (d) => { dlgV.push(d.message()); d.accept(); });
@@ -1111,7 +1115,7 @@ async function main() {
     await sleep(3500); // a director poll or two as well
     check('R9d: …and it pushes nothing, not even on Save or from the director poll', pushesOf(await ext.api.actions()).length === 0, `${pushesOf(await ext.api.actions()).length} push(es)`);
     await pgV.close();
-    await reseed({ ...SEED_EXTRA, schemaVersion: 3 });
+    await reseed({ ...SEED_EXTRA, schemaVersion: 4 });
     const pgVm = await newPage(browser, { width: 480, height: 120 }, FIXED_DIR);
     await pgVm.goto(`${ext.api.base}/control/director-min.html?sbport=${ext.ws}`, { waitUntil: 'load' });
     const reloadMin = await wait(pgVm, () => /reload this page/i.test(document.getElementById('status')?.textContent || ''), null, 8000);
@@ -1266,17 +1270,19 @@ async function main() {
         await wait(gN, () => (document.getElementById('frame')?.getAttribute('src') || '').includes('view=bbb222'), null, 6000) && wN.errors.length === 0, JSON.stringify(wN.errors));
       await gN.close();
 
-      // R10c: the speaking glow clears when the socket closes (GRN-139).
+      // R10c: socket loss invalidates the guest's voice presence (GRN-139).
       const glow = await startExtra({});
       glow.prod.doAction('VDO Push', { payload: JSON.stringify({ ...SEED_CONN, slots: [slot(1, { mode: 'discord', discordUserId: STREAMER }), slot(2), slot(3), slot(4)] }) });
       glow.prod.doAction('Discord Voice Push', { payload: ROSTER_STATE({ users: { [STREAMER]: { speaking: true, username: 'Ashe', avatarUrl: embed(1), mute: false, deaf: false } } }) });
       await sleep(300);
       const gG = await newPage(browser, { width: 640, height: 360 });
       await gG.goto(guestUrl(glow), { waitUntil: 'load' });
-      const glowOn = await wait(gG, () => document.getElementById('dpfp')?.classList.contains('speaking') === true, null, 6000);
+      const glowOn = await wait(gG, () => document.querySelector('#dpfp.speaking:not([hidden])') &&
+        document.querySelector('.np-plate:not([hidden])'), null, 6000);
       glow.proc.kill(); // Streamer.bot goes away while the guest is lit
-      const glowOff = await wait(gG, () => { const d = document.getElementById('dpfp'); return !!d && !d.classList.contains('speaking') && !d.hidden; }, null, 6000);
-      check('R10c: the speaking glow shows, then clears when the socket closes (the avatar stays)', glowOn && glowOff, `on=${glowOn} off=${glowOff}`);
+      const glowOff = await wait(gG, () => document.querySelector('#dpfp[hidden]:not(.speaking)') &&
+        document.querySelector('.np-plate[hidden]'), null, 6000);
+      check('R10c: socket closure clears the Discord avatar, speaking glow and plate', glowOn && glowOff, `on=${glowOn} off=${glowOff}`);
       await gG.close();
 
       // R10d: acks and Hello (GRN-125, GRN-57). Delay between a page's WebSocket open and its VDO Sync.
@@ -2757,6 +2763,8 @@ async function main() {
         const openMinM = async (x) => {
           const m = await newPage(browser, { width: 480, height: 120 }, mockDir(x, LIVE));
           await m.goto(x.api.base + '/control/director-min.html?sbport=' + x.ws, { waitUntil: 'load' });
+          // "0 guest(s)" can appear before the iframe has left about:blank.
+          await m.waitForFunction(() => typeof document.getElementById('vdoDirector').contentWindow.__setRoster === 'function', null, { timeout: 9000 });
           return m;
         };
         const openDockM = async (x, q) => {
@@ -2807,7 +2815,6 @@ async function main() {
         {
           const x = await seededMock(SEED_M);
           const m = await openMinM(x);
-          await wait(m, () => /guest/.test(document.getElementById('status')?.textContent || ''), null, 9000);
           await frameOf(m).evaluate((r) => window.__setRoster(r), ROSTER3);
           const added = await untilM(async () => (await autoLabels(x)) === 'ALPHA,BRAVO,CHARLIE', 12000);
           const p = await openDockM(x, QUIET_D); // the dock's own director never sees CHARLIE: only director-min can add him again
@@ -2831,7 +2838,6 @@ async function main() {
           await untilM(async () => !!(await x.api.state()).vdo, 8000);
           await x.api.clear();
           const m = await openMinM(x);
-          await wait(m, () => /guest/.test(document.getElementById('status')?.textContent || ''), null, 9000);
           await frameOf(m).evaluate(() => window.__setRoster({ 0: { streamID: 'dIrEcToR00', label: '' }, 1: { streamID: 'aaa111', label: 'ALPHA' }, 2: { streamID: 'bbb222', label: 'BRAVO' }, 3: { streamID: 'sss333', label: 'S\uD800M' } }));
           const sEntries = async () => (await dirOf(x)).filter((e) => /^S.M$/.test(e.vdoLabel));
           const added = await untilM(async () => (await sEntries()).length === 1, 12000);
@@ -2858,7 +2864,6 @@ async function main() {
           await untilM(async () => !!(await x.api.state()).vdo, 8000);
           await x.api.clear();
           const m = await openMinM(x);
-          await wait(m, () => /guest/.test(document.getElementById('status')?.textContent || ''), null, 9000);
           await frameOf(m).evaluate(() => window.__setRoster({ 0: { streamID: 'dIrEcToR00', label: '' }, 1: { streamID: 'aaa111', label: 'ALPHA' }, 2: { streamID: 'bbb222', label: 'BRAVO' }, 3: { streamID: 'sss333', label: 'S\uD800M' } }));
           const sEntries = async () => (await dirOf(x)).filter((e) => /^S.M$/.test(e.vdoLabel));
           const added = await untilM(async () => (await sEntries()).length === 1, 12000);
@@ -3054,12 +3059,13 @@ async function main() {
         // a slot in Discord mode needs no vdo.ninja: no banner over its avatar
         const dseed = mkSeed({ slots: [slot(1, { mode: 'discord', discordUserId: '200000000000000001' }), slot(2), slot(3), slot(4)] });
         const y = await seededMock(dseed);
+        y.prod.doAction('Discord Voice Push', { payload: ROSTER_STATE() });
         const q = await newPage(browser, { width: 640, height: 360 });
         await q.addInitScript('Object.defineProperty(window, "isSecureContext", { value: false });');
         await q.goto(y.api.base + '/overlay/vdoninja-guest.html?slot=1&sbport=' + y.ws, { waitUntil: 'load' });
-        await wait(q, () => !!document.getElementById('dpfp') && !document.getElementById('dpfp').hidden, null, 8000);
+        const avatar = await wait(q, () => document.querySelector('#dpfp:not([hidden])'), null, 8000);
         const shown = await q.evaluate(() => { const e = document.getElementById('insecure'); return !!e && getComputedStyle(e).display !== 'none' && !e.hidden; });
-        check('R16f2: …but a Discord-mode slot on that origin shows no banner', !shown);
+        check('R16f2: an in-call Discord guest on that origin shows an avatar with no banner', avatar && !shown);
         await q.close();
       }
       // (g) director-min fills a missing viewFlags with the default, like the dock (GRN-131).
@@ -4610,7 +4616,7 @@ async function main() {
       const adds = async (page) => { await sleep(50); return page.evaluate(() => window.__adds); };
       const resetAdds = async (page) => { await sleep(50); await page.evaluate(() => { window.__adds = 0; }); };
 
-      // (a) a bridge that died: three missed heartbeats and the roster hides (hideWhenAbsent), the guest slot's glow goes out; a push brings both back
+      // (a) Three missed heartbeats hide the roster and the numbered guest until the next voice push.
       {
         const x = await startExtra({});
         x.prod.doAction('VDO Push', { payload: JSON.stringify(DISCORD_SLOT_VDO) });
@@ -4622,14 +4628,17 @@ async function main() {
         await guest.goto(`${x.api.base}/overlay/vdoninja-guest.html?slot=1&sbport=${x.ws}`, { waitUntil: 'load' });
         x.prod.doAction('Discord Voice Push', { payload: JSON.stringify(speaking) });
         const live = await wait(roster, () => !document.body.classList.contains('absent') && document.querySelectorAll('.member').length === 3, null, 6000);
-        const glow = await wait(guest, () => document.getElementById('dpfp') && document.getElementById('dpfp').classList.contains('speaking'), null, 6000);
-        check('R20a: a feed with hb shows the roster and the guest-slot glow while it is live', live && glow, JSON.stringify({ live, glow }));
+        const guestLive = () => wait(guest, () => document.querySelector('#dpfp.speaking:not([hidden])') &&
+          document.querySelector('.np-plate:not([hidden]) .np-name')?.textContent === 'Ashe of Outland', null, 6000);
+        const glow = await guestLive();
+        check('R20a: a live feed shows the roster, speaking avatar and guest nameplate', live && glow, JSON.stringify({ live, glow }));
         const goneStale = await wait(roster, () => document.body.classList.contains('absent'), null, 6000);
-        const glowOut = await wait(guest, () => !document.getElementById('dpfp').classList.contains('speaking'), null, 3000);
-        check('R20a2: the bridge is killed (no more pushes): after three missed heartbeats the roster hides as if nobody were there, and the guest slot stops glowing', goneStale && glowOut, JSON.stringify({ goneStale, glowOut }));
+        const glowOut = await wait(guest, () => document.querySelector('#dpfp[hidden]:not(.speaking)') &&
+          document.querySelector('.np-plate[hidden]'), null, 3000);
+        check('R20a2: three missed heartbeats hide the roster, avatar, glow and nameplate', goneStale && glowOut, JSON.stringify({ goneStale, glowOut }));
         x.prod.doAction('Discord Voice Push', { payload: JSON.stringify(speaking) });
         const back = await wait(roster, () => !document.body.classList.contains('absent'), null, 4000);
-        check('R20a3: …and a push from the restarted bridge brings the roster back', back, '');
+        check('R20a3: the next voice push restores the roster, speaking avatar and nameplate', back && await guestLive(), '');
         await roster.close(); await guest.close();
       }
       // (b) no hb (an older bridge, one replayed push): never stale, however long it has been (a minute of time passing, in the page's clocks, stands in
@@ -4945,7 +4954,7 @@ async function main() {
 
     // ── R19: revisions, echoes and one director (GRN-64, 04, 149, 11, 169, 94, 39) ──
     if (!ONLY || ONLY === 'revision') {
-      console.log('\n[R19] revision: rev/writer/schemaVersion 2 on every push, echoes by rev, the newer state wins, offline edits kept, one designated director');
+      console.log('\n[R19] revision: rev/writer/schemaVersion 3 on every push, echoes by rev, the newer state wins, offline edits kept, one designated director');
       const R19_SECTIONS = 'abcdefghijklmnopqrstuvwxyz'.split('');
       for (const k of (process.env.R19_ONLY || '').split(',').filter(Boolean)) if (!R19_SECTIONS.includes(k)) throw new Error('R19_ONLY=' + k + ': the sections are ' + R19_SECTIONS.join(', '));
       const want = (k) => !process.env.R19_ONLY || process.env.R19_ONLY.split(',').includes(k);
@@ -4997,8 +5006,8 @@ async function main() {
         const w = await p.evaluate(() => window.__GR_WRITER);
         const p2 = await openDock(x, QUIET, seed);
         const w2 = await p2.evaluate(() => window.__GR_WRITER);
-        check('R19a: every push carries schemaVersion 2, a whole-number rev and this page\'s writer; the revs grow with each push; another load of the page has another writer',
-          ps.length === 2 && ps.every((q) => q.schemaVersion === 2 && Number.isInteger(q.rev) && q.rev > 0 && q.writer === w) && ps[1].rev > ps[0].rev && !!w && !!w2 && w !== w2,
+        check('R19a: every push carries schemaVersion 3, a whole-number rev and this page\'s writer; the revs grow with each push; another load of the page has another writer',
+          ps.length === 2 && ps.every((q) => q.schemaVersion === 3 && Number.isInteger(q.rev) && q.rev > 0 && q.writer === w) && ps[1].rev > ps[0].rev && !!w && !!w2 && w !== w2,
           JSON.stringify(ps.map((q) => [q.schemaVersion, q.rev, q.writer])));
         await p2.close(); await p.close();
       }
@@ -5223,19 +5232,19 @@ async function main() {
         check('R19l: a push whose echo never comes back is reported after a few seconds ("not confirmed by Streamer.bot: is VDO Push compiled?")', ok && /VDO Push compiled/.test(text), text);
         await p.close();
       }
-      // (m) schemaVersion 2 is this page's own; a higher one stops it.
+      // (m) schemaVersion 2 is readable; a version above 3 stops this page.
       if (want('m')) {
         const seed = mkSeed();
         const x = await seededMock(seed);
         const p = await openDock(x, QUIET, seed);
         const hidden1 = await p.evaluate(() => document.getElementById('syncStatus')?.hidden !== false);
-        await send(x, Object.assign(mkSeed(), { schemaVersion: 3, rev: Date.now() + 5000, writer: 'wFuture' }));
+        await send(x, Object.assign(mkSeed(), { schemaVersion: 4, rev: Date.now() + 5000, writer: 'wFuture' }));
         await sleep(900);
         const shown = await p.evaluate(() => { const e = document.getElementById('syncStatus'); return e && !e.hidden ? e.textContent : ''; });
         await x.api.clear();
         await setMirror1(p, true); await sleep(1300).catch(() => {});
         const ps = await payloads(x);
-        check('R19m: a saved state with schemaVersion 2 is read without complaint; one with schemaVersion 3 shows "reload this page" and this page pushes nothing', hidden1 && /newer Greenroom/.test(shown) && ps.length === 0, JSON.stringify({ hidden1, shown, pushes: ps.length }));
+        check('R19m: a saved state with schemaVersion 2 is read without complaint; one with schemaVersion 4 shows "reload this page" and this page pushes nothing', hidden1 && /newer Greenroom/.test(shown) && ps.length === 0, JSON.stringify({ hidden1, shown, pushes: ps.length }));
         await p.close();
       }
       // (n) director-min stamps its pushes too.
@@ -5246,7 +5255,7 @@ async function main() {
         const w = await p.evaluate(() => window.__GR_WRITER);
         await until(async () => (await payloads(x)).length >= 1, 12000);
         const ps = await payloads(x);
-        check('R19n: director-min\'s pushes carry schemaVersion 2, a rev and its own writer id', ps.length >= 1 && ps.every((q) => q.schemaVersion === 2 && Number.isInteger(q.rev) && q.writer === w) && !!w, JSON.stringify(ps.map((q) => [q.schemaVersion, q.rev, q.writer])));
+        check('R19n: director-min\'s pushes carry schemaVersion 3, a rev and its own writer id', ps.length >= 1 && ps.every((q) => q.schemaVersion === 3 && Number.isInteger(q.rev) && q.writer === w) && !!w, JSON.stringify(ps.map((q) => [q.schemaVersion, q.rev, q.writer])));
         await p.close();
       }
       // ── the review round (Sprint 11): each section is named for the finding it pins ──
@@ -5480,11 +5489,11 @@ async function main() {
         await fetch(x.api.base + '/mock/drop?ms=4500').then((r) => r.arrayBuffer());
         await offline(p);
         await setMirror1(p, true); await sleep(600);
-        await fetch(x.api.base + '/mock/setcache', { method: 'POST', body: JSON.stringify({ vdo: JSON.stringify(Object.assign(mkSeed(), { schemaVersion: 3, rev: Date.now() + 100000, writer: 'wNew', futureField: { a: 1 } })) }) }).then((r) => r.arrayBuffer());
+        await fetch(x.api.base + '/mock/setcache', { method: 'POST', body: JSON.stringify({ vdo: JSON.stringify(Object.assign(mkSeed(), { schemaVersion: 4, rev: Date.now() + 100000, writer: 'wNew', futureField: { a: 1 } })) }) }).then((r) => r.arrayBuffer());
         await connected(p, 20000); await sleep(3000);
         const st = await x.api.state();
         const pf = await payloads(x);
-        check('R19y: an edit made offline is not pushed over a saved config from a newer Greenroom (schemaVersion 3): nothing is pushed and the saved config keeps its fields', pf.length === 0 && !!st.vdo && st.vdo.schemaVersion === 3 && !!st.vdo.futureField, JSON.stringify({ pushes: pf.length, sv: st.vdo && st.vdo.schemaVersion }));
+        check('R19y: an edit made offline is not pushed over a saved config from a newer Greenroom (schemaVersion 4): nothing is pushed and the saved config keeps its fields', pf.length === 0 && !!st.vdo && st.vdo.schemaVersion === 4 && !!st.vdo.futureField, JSON.stringify({ pushes: pf.length, sv: st.vdo && st.vdo.schemaVersion }));
         await p.close();
       }
       // (z) The plan's offline matrix: a guest leaves while Streamer.bot is down; both pages dirty; director-min adopts a legacy write.
@@ -5521,6 +5530,10 @@ async function main() {
         check('R19z3: director-min adopts a write that has no rev (a legacy write), as the dock does', okLegacy);
         await lm.close();
       }
+    }
+
+    if (!ONLY || ONLY === 'roles') {
+      await verifyRoleRender({ browser, startExtra, newPage, slot, check, sleep });
     }
 
     console.log('  screenshots → roster-check.png, control-check.png, nameplate-check.png');

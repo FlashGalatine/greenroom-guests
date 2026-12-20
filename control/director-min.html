@@ -54,6 +54,8 @@
 <script src="director-loop.js"></script>
 <script src="vdo-rev.js"></script>
 <script src="directory-core.js"></script>
+<script src="role-slots.js"></script>
+<script src="role-session.js"></script>
 <script src="vdo-url.js"></script>
 <script src="sb-socket.js"></script>
 <script>
@@ -130,9 +132,10 @@
   // per-push stamp (control/vdo-rev.js) and are never copied into the config. A saved config with a higher schemaVersion makes this
   // page stop pushing.
   const SCHEMA_VERSION = GRRev.SCHEMA_VERSION;
-  const TOP_KEYS = new Set(['enabled', 'room', 'password', 'viewFlags', 'slots', 'invite', 'directory',
-    'directoryAutoAdd', 'directoryIgnored', 'alwaysOnDirector', 'schemaVersion', 'rev', 'writer']);
+  const TOP_KEYS = new Set(['enabled', 'room', 'password', 'viewFlags', 'slots', 'roleSlots', 'invite', 'directory',
+    'directoryAutoAdd', 'directoryIgnored', 'alwaysOnDirector', 'roleSession', 'roleReconnectSeconds', 'schemaVersion', 'rev', 'writer']);
   const revs = GRRev.create(); // stamps every push and judges every incoming vdo.state (own echo, older, newer)
+  const broadcast = GRRoleSession.broadcast(revs.writer, WS_URL);
   window.__GR_WRITER = revs.writer; // (a test hook: which page wrote a push)
   const SLOT_KEYS = new Set(['slot', 'label', 'streamID', 'mirror', 'mode', 'discordUserId', 'pushID']);
   const MSG_RELOAD = 'the saved config comes from a newer Greenroom: reload this page; it pushes nothing until you do';
@@ -160,7 +163,8 @@
     for (let i = 0; i < SLOT_COUNT; i++) out.push({ label: '', streamID: '', mirror: false, mode: 'webcam', discordUserId: '' });
     return out;
   }
-  let cfg = { enabled: false, room: '', password: '', viewFlags: '', slots: defaultSlots(), invite: {},
+  let cfg = { enabled: false, room: '', password: '', viewFlags: '', slots: defaultSlots(), roleSlots: [], invite: {},
+    roleReconnectSeconds: GRRoles.DEFAULT_RECONNECT_SECONDS,
     directory: [], directoryAutoAdd: true, directoryIgnored: [], alwaysOnDirector: '', extra: {} };
   // This page is the designated director when the dock's "director-min.html is my always-on director" box is ticked (decision 14 A).
   // Then it alone corrects stream IDs after adopting someone else's state; otherwise it keeps its earlier behaviour.
@@ -214,7 +218,7 @@
 
   // The directory sanitizers + auto-populate live in directory-core.js, shared
   // verbatim with control.html so both pages produce identical payloads.
-  const sanitizeDirectory = (raw) => GRDir.sanitizeDirectory(raw);
+  const sanitizeDirectory = GRRoleSession.directory;
 
   const isPlainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -255,12 +259,16 @@
     // A saved config from a newer Greenroom than this page: follow it, but never push over it.
     const sv = Number(v.schemaVersion);
     schemaTooNew = Number.isFinite(sv) && sv > SCHEMA_VERSION;
+    const wasDesignated = isDesignated();
     cfg = {
       enabled: !!v.enabled,
       room: String(v.room ?? ''),
       password: String(v.password ?? ''),
       viewFlags: GRVdoUrl.normalizeFlags(v.viewFlags ?? DEFAULT_VIEWFLAGS),
       slots,
+      roleSlots: GRRoles.sanitize(v.roleSlots),
+      roleReconnectSeconds: GRRoles.reconnectSeconds(v.roleReconnectSeconds),
+      roleSession: typeof v.roleSession === 'string' ? v.roleSession : '',
       invite: Object.assign(defaultInvite(), (v.invite && typeof v.invite === 'object') ? v.invite : {}),
       directory: sanitizeDirectory(v.directory),
       directoryAutoAdd: v.directoryAutoAdd !== false, // absent (pre-upgrade state) → on
@@ -268,6 +276,7 @@
       alwaysOnDirector: v.alwaysOnDirector === 'director-min' ? 'director-min' : '',
       extra: GRDir.extraFields(v, TOP_KEYS), // unknown top-level fields pass through (never rev/writer)
     };
+    if (wasDesignated !== isDesignated()) GRRoleSession.handoff(directorLoop.sess);
     const dropped = GRVdoUrl.sanitizeViewFlags(cfg.viewFlags).dropped;
     flagsNote = dropped.length ? 'view flags ignored by the overlay: ' + dropped.join(', ') : '';
     return true;
@@ -352,7 +361,7 @@
     return true;
   }
 
-  function assemblePayload() {
+  function assemblePayload(fromRoster) {
     const nowMs = Date.now();
     // The director-off rule (GRN-48): a disabled config, or one with no room, has no live streams, whatever this page's own
     // director last saw. Without it, adopting another page's blank disable push would re-resolve the live IDs into cfg.slots
@@ -376,11 +385,16 @@
         discordUserId: String(s.discordUserId || '').replace(/\D/g, ''),
       }, s.pushID ? { pushID: String(s.pushID) } : {}, GRDir.extraFields(s, SLOT_KEYS));
     });
+    // Adoption and export call without an argument. They must not run the queue.
+    if (fromRoster !== undefined) GRRoleSession.update(cfg, fromRoster && isDesignated() ? roster : null, directorLoop.sess);
     return Object.assign({ enabled: !!cfg.enabled, room: cfg.room || '', password: cfg.password || '',
       viewFlags: cfg.viewFlags || '', slots, invite: cfg.invite || {},
       directory: sanitizeDirectory(cfg.directory),
       directoryAutoAdd: cfg.directoryAutoAdd !== false,
       directoryIgnored: GRDir.sanitizeIgnored(cfg.directoryIgnored) },
+    cfg.roleSlots.length ? { roleSlots: cfg.roleSlots } : {},
+    cfg.roleReconnectSeconds === GRRoles.DEFAULT_RECONNECT_SECONDS ? {} : { roleReconnectSeconds: cfg.roleReconnectSeconds },
+    broadcast.fields(cfg, fromRoster !== undefined && isDesignated()),
     cfg.alwaysOnDirector ? { alwaysOnDirector: cfg.alwaysOnDirector } : {}, { schemaVersion: SCHEMA_VERSION }, cfg.extra);
   }
 
@@ -406,7 +420,7 @@
     if (schemaTooNew) return;
     if (!synced) return;
     if (fromRoster && !hasRoster) return;
-    const state = assemblePayload();
+    const state = assemblePayload(!!fromRoster);
     const sig = GRRev.sigOf(state);
     if (sig === lastPushedSig) { adoptedForeign = false; corrPolls = 0; return; }
     if (sig === refusedSig && Date.now() - refusedAt < REFUSED_RETRY_MS) return;
@@ -514,7 +528,7 @@
       started = true;
       clearTimeout(helloTimer); helloTimer = null;
       subId = String(++msgId);
-      sock.send(JSON.stringify({ request: 'Subscribe', id: subId, events: { general: ['Custom'] } }));
+      sock.send(JSON.stringify({ request: 'Subscribe', id: subId, events: { general: ['Custom'], obs: ['StreamingStopped'] } }));
       fallbackTimer = setTimeout(fireSync, SYNC_FALLBACK_MS);
     };
     // Authentication is on and this page has a password: answer the challenge (the password itself never leaves the page).
@@ -617,6 +631,7 @@
           return;
         }
       }
+      if (m.event?.source === 'Obs' && m.event.type === 'StreamingStopped') { broadcastStopped(); return; }
       if (!(m.event && m.event.source === 'General' && m.event.type === 'Custom')) return;
       markHealthy();
       let d = m.data;
@@ -635,6 +650,7 @@
         // flush of its own, so after adopting the replay it takes the held IDs as its baseline and its next polls re-push what differs.
         const hadUnsent = synced && (unsent || revs.inflight.length > 0);
         const autosBefore = cfg.directory.filter((e) => e.auto).length, ignoredBefore = cfg.directoryIgnored;
+        const seatsBefore = cfg.roleSlots;
         if (!adoptCfg(v)) return; // not config-shaped: drop it
         markSynced();
         // A saved state that is switched off (or has no room) but still holds stream IDs is a leftover of a push that raced a
@@ -660,7 +676,14 @@
         showSteady();
         // Guests not yet named are added by the next poll or voice update, not here: this is another writer's state, and adding
         // here could answer a rewrite of it with a push of our own (GRN-65).
-        if (heal) assembleAndPush(false);
+        if (isDesignated() && broadcast.expired(cfg, firstSync)) broadcastStopped();
+        else if (heal) assembleAndPush(false);
+        // The editor released a guest. Only the designated director can
+        // promote a waiter, and it needs a fresh roster even on a manual cut.
+        else if (isDesignated() && seatsBefore.some((s) => s.label &&
+          cfg.directory.some((e) => e.vdoLabel === s.label && e.broadcastRole === '-'))) {
+          directorLoop.requestRoster();
+        }
       } else if (d.type === 'vdo:sync:empty') {
         // VDO Sync found no saved vdo.state: nothing to adopt, nothing to overwrite.
         markSynced();
@@ -728,6 +751,13 @@
     }
   }
 
+  function broadcastStopped() {
+    if (synced && !isDesignated()) return;
+    broadcast.stop(synced);
+    if (!synced || schemaTooNew || !GRRoleSession.clearOverrides(cfg)) return;
+    assembleAndPush(false);
+  }
+  window.addEventListener('obsStreamingStopped', broadcastStopped);
   window.addEventListener('message', (e) => directorLoop.onMessage(e));
 
   if (!WS_URL) { // an invalid ?sbport: say so, and never connect (nor fall back to 8080)

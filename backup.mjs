@@ -37,6 +37,10 @@
 // backups/ is gitignored — treat the files as secret.
 
 import WebSocket from 'ws';
+import './control/directory-core.js';
+import './control/role-slots.js';
+import './control/role-session.js';
+import './control/vdo-rev.js';
 import { readFile, mkdir, readdir, stat, rename, rm, open } from 'node:fs/promises';
 import { readFileSync, existsSync } from 'node:fs';
 import { resolve, dirname, isAbsolute, basename } from 'node:path';
@@ -49,7 +53,7 @@ const CONNECT_MS = 6000; // give up if SB isn't listening
 const REPLY_MS = 5000;   // wait for a sync replay / push rebroadcast
 const HELLO_MS = 1500;   // wait this long for Streamer.bot's Hello before carrying on without it
 const DEFAULT_VIEWFLAGS = '&solo&hidescreenshare&rounded=0&tallyoff&fadein&codec=h264&cleanish'; // the control page's default view flags
-const SUPPORTED_SCHEMA = 2; // the newest vdo.state schemaVersion this tool knows (the control page's SCHEMA_VERSION)
+const SUPPORTED_SCHEMA = GRRev.SCHEMA_VERSION;
 
 function die(msg, code = 1) { console.error('backup: ' + msg); process.exit(code); }
 const USAGE = `usage:
@@ -115,16 +119,6 @@ function summarize(v, directory = v.directory) {
   const slots = Array.isArray(v.slots) ? v.slots.filter((s) => s && (s.label || s.streamID || s.discordUserId)).length : 0;
   const dir = Array.isArray(directory) ? directory.length : 0;
   return `room ${v.room ? `"${v.room}"` : '(unset)'}, ${slots} bound slot(s), ${dir} directory entr${dir === 1 ? 'y' : 'ies'}`;
-}
-
-// The page's own directory rules (control/directory-core.js sets globalThis.GRDir), so a restore pushes what the page would.
-let GRDir = null;
-function loadDirectoryCore() {
-  if (GRDir) return GRDir;
-  new Function(readFileSync(resolve(__dirname, 'control', 'directory-core.js'), 'utf8'))();
-  GRDir = globalThis.GRDir;
-  if (!GRDir || typeof GRDir.sanitizeDirectory !== 'function') die('control/directory-core.js did not load (is this the whole Greenroom folder?)');
-  return GRDir;
 }
 
 // The Streamer.bot password, if one is configured: GREENROOM_SB_PASSWORD, else sbPassword in the bridge's token file (DISCORD_BRIDGE_TOKENS
@@ -252,6 +246,24 @@ async function readCurrent(sb) {
   return { kind: 'state', state: stateOf(d), oldWire: d.vdoninjaJson === undefined };
 }
 
+function schemaProblem(state, source) {
+  const sv = Number(state.schemaVersion);
+  if (Number.isFinite(sv) && sv > SUPPORTED_SCHEMA) {
+    return `${source} comes from a newer Greenroom (schemaVersion ${sv}) than this tool understands (${SUPPORTED_SCHEMA}). Update Greenroom first.`;
+  }
+}
+
+// Both save and restore snapshot the live seats. An older tool could silently
+// drop newer seat settings, including from the pre-restore recovery copy.
+async function readForBackup(sb) {
+  const cur = await readCurrent(sb);
+  if (cur.kind === 'state') {
+    const problem = schemaProblem(cur.state, 'the saved config');
+    if (problem) die(problem + ' Nothing was changed.');
+  }
+  return cur;
+}
+
 // A temp file next to the target, flushed, then renamed over it: a crash never leaves half a snapshot.
 async function writeAtomic(out, text) {
   await mkdir(dirname(out), { recursive: true });
@@ -262,7 +274,7 @@ async function writeAtomic(out, text) {
     await rename(tmp, out);
   } catch (e) { await rm(tmp, { force: true }).catch(() => {}); throw e; }
 }
-const envelopeText = (state) => JSON.stringify({ kind: 'greenroom-vdo-backup', savedAt: new Date().toISOString(), vdoninja: state }, null, 2) + '\n';
+const envelopeText = (state) => JSON.stringify({ kind: 'greenroom-vdo-backup', savedAt: new Date().toISOString(), vdoninja: GRRoleSession.snapshot(state) }, null, 2) + '\n';
 
 // ── save ────────────────────────────────────────────────────────────────────────────────────────
 async function save(file) {
@@ -272,7 +284,7 @@ async function save(file) {
   const sb = await connect(URL_ARG);
   console.log(`peer:   ${describePeer(sb.peer)}`);
   try {
-    const cur = await readCurrent(sb);
+    const cur = await readForBackup(sb);
     if (cur.kind === 'empty') die('Streamer.bot has no vdo.state saved yet — nothing to back up. Open the control page and set a room or add a guest first (it pushes on the first edit).');
     if (cur.kind === 'error') {
       // Streamer.bot's own date parse can refuse to broadcast a state (an old VDO Sync pastes it into the frame as an object).
@@ -332,8 +344,8 @@ function checkSnapshot(parsed) {
   if (typeof payload.room !== 'string') return { problem: 'the room in that file is not text, so it cannot be a Greenroom config.' };
   if (!Array.isArray(payload.slots)) return { problem: 'that file has no slots list — it does not look like a vdo.state snapshot.' };
   if (!Array.isArray(payload.directory)) return { problem: 'that file has no directory list — it does not look like a vdo.state snapshot.' };
-  const sv = Number(payload.schemaVersion);
-  if (Number.isFinite(sv) && sv > SUPPORTED_SCHEMA) return { problem: `that file comes from a newer Greenroom (schemaVersion ${sv}) than this tool understands (${SUPPORTED_SCHEMA}). Update Greenroom first.` };
+  const problem = schemaProblem(payload, 'that file');
+  if (problem) return { problem };
   const badSlot = payload.slots.findIndex((x) => !isPlain(x));
   if (badSlot !== -1) return { problem: `slot entry ${badSlot + 1} is not an object, so the page would drop or mangle it. Fix the file.` };
   // A Discord ID is 17-19 digits: JSON.parse rounds it when it is written as a number, so the digits are already wrong.
@@ -341,7 +353,7 @@ function checkSnapshot(parsed) {
   if (asNumber(payload.directory) || asNumber(payload.slots)) {
     return { problem: 'that file stores a Discord user ID as a number, which has already lost digits. Edit the file so each ID is in quotes ("discordUserId": "123..."), or save the snapshot again.' };
   }
-  const dir = loadDirectoryCore().sanitizeDirectory(payload.directory);
+  const dir = GRRoleSession.directory(payload.directory);
   // A snapshot without viewFlags (older, or hand-made) would give the overlay no flags at all: restore the default ones.
   const withFlags = typeof payload.viewFlags === 'string' ? payload : { ...payload, viewFlags: DEFAULT_VIEWFLAGS };
   return { payload: { ...withFlags, directory: dir }, dropped: payload.directory.length - dir.length };
@@ -365,13 +377,13 @@ async function restore(file) {
   const sb = await connect(URL_ARG);
   console.log(`peer:   ${describePeer(sb.peer)}`);
   try {
-    const cur = await readCurrent(sb);
+    const cur = await readForBackup(sb);
     // The file is pushed as a NEW write (control/vdo-rev.js): stamped as this tool's (writer "backup", which every director reads as a
     // request to put the live IDs back), with a rev above BOTH the clock and the rev the saved state holds now (a stored rev can be
     // ahead of a clock that was corrected, and every page would drop a lower one as stale), and with the slots' stream IDs blanked:
     // they were true when the file was saved, not now.
     const heldRev = cur.kind === 'state' ? Number(cur.state && cur.state.rev) || 0 : 0;
-    const { rev: _r, writer: _w, schemaVersion: _s, ...rest } = checked.payload;
+    const { rev: _r, writer: _w, schemaVersion: _s, ...rest } = GRRoleSession.snapshot(checked.payload);
     const payload = { ...rest, slots: checked.payload.slots.map((s) => ({ ...s, streamID: '' })), schemaVersion: SUPPORTED_SCHEMA, rev: Math.max(Date.now(), heldRev + 1), writer: 'backup' };
     const curLine = cur.kind === 'state' ? summarize(cur.state)
       : cur.kind === 'empty' ? 'nothing saved yet'
