@@ -168,13 +168,19 @@ window.GRNameplate = (function () {
   // Both OBS sources accept a numbered slot or a role and seat. A malformed or
   // ambiguous selector must never show the default camera (GRN-144).
   function parseSlot(params, override) {
-    if (['slot', 'role', 'seat'].some((key) => params.getAll(key).length > 1)) return 0;
-    if (params.has('role') || params.has('seat')) {
+    if (['slot', 'role', 'seat', 'discordSlot'].some((key) => params.getAll(key).length > 1)) return 0;
+    if (params.has('role') || params.has('seat') || params.has('discordSlot')) {
       if (params.has('slot') || override !== undefined) return 0;
       const role = params.get('role') || '';
       const seat = params.get('seat') ?? '1';
       if (!/^[a-z][a-z0-9-]{0,39}$/.test(role) || !/^[1-9][0-9]?$/.test(seat)) return 0;
-      return { role, seat: Number(seat) };
+      const selector = { role, seat: Number(seat) };
+      if (params.has('discordSlot')) {
+        const discordSlot = params.get('discordSlot');
+        if (!/^[1-4]$/.test(discordSlot)) return 0;
+        selector.discordSlot = Number(discordSlot);
+      }
+      return selector;
     }
     const raw = String(override !== undefined ? override : params.get('slot') ?? '1').trim();
     return /^[1-4]$/.test(raw) ? Number(raw) : 0;
@@ -191,38 +197,98 @@ window.GRNameplate = (function () {
     document.body.appendChild(hint);
   }
 
+  // A role source may explicitly use a numbered Discord guest when vacant.
+  // Never inherit a numbered webcam, even if it still has a live stream ID.
+  function discordFallback(slots, number) {
+    if (!Number.isInteger(number) || number < 1 || number > 4) return null;
+    const matches = slots.filter((s) => s && Number(s.slot) === number);
+    const guest = matches[0];
+    return matches.length === 1 && guest.mode === 'discord' &&
+      typeof guest.discordUserId === 'string' && /^\d+$/.test(guest.discordUserId) ? guest : null;
+  }
+
   function slotFor(vdo, slotNumber) {
     if (!slotNumber || !vdo || typeof vdo !== 'object') return null;
+    const slots = Array.isArray(vdo.slots) ? vdo.slots : [];
     if (typeof slotNumber === 'object') {
-      if (vdo.enabled !== true || !vdo.room || !Array.isArray(vdo.roleSlots)) return null;
-      const matches = vdo.roleSlots.filter((s) => s && s.role === slotNumber.role && s.seat === slotNumber.seat);
+      const roles = vdo.roleSlots ?? [];
+      if (!Array.isArray(roles)) return null;
+      const matches = roles.filter((s) => s && s.role === slotNumber.role && s.seat === slotNumber.seat);
       const s = matches[0];
-      if (matches.length !== 1 || (s.mode && s.mode !== 'webcam') ||
-          typeof s.label !== 'string' || !s.label.trim() || typeof s.streamID !== 'string' || !s.streamID.trim()) return null;
+      if (matches.length > 1 || (s?.mode && s.mode !== 'webcam')) return null;
+      // A label without a stream reserves the seat during reconnect.
+      if (!s || (s.label === '' && s.streamID === '')) return discordFallback(slots, slotNumber.discordSlot);
+      if (vdo.enabled !== true || !vdo.room || typeof s.label !== 'string' || !s.label.trim() ||
+          typeof s.streamID !== 'string' || !s.streamID.trim()) return null;
       return s;
     }
-    const slots = Array.isArray(vdo.slots) ? vdo.slots : [];
     const slot = slots.find((s) => s && Number(s.slot) === Number(slotNumber)) || null;
     return slot;
   }
 
-  // The single visibility rule shared by both nameplate surfaces. Needs only the
-  // vdoninja payload (never discordVoice): a discord-mode plate mirrors the PFP
-  // placeholder's own visibility (shows whenever a user is bound), a webcam
-  // plate only shows while the slot's label is resolved to a live streamID.
-  function resolvePlateEntry(vdo, selector) {
+  // The saved slot identifies a guest. Only the live sidecar roster says
+  // whether they are in the call. Muted and silent members still count.
+  function voiceMember(voice, userId) {
+    const users = voice?.users;
+    if (voice?.connected !== true || voice.hostInChannel !== true || voice.stopped ||
+        !users || typeof users !== 'object' || Array.isArray(users)) return null;
+    const id = String(userId ?? '').replace(/\D/g, '');
+    const u = id && Object.hasOwn(users, id) && users[id];
+    return u && typeof u === 'object' && !Array.isArray(u) ? u : null;
+  }
+
+  // All guest surfaces expire the roster together after three missed
+  // heartbeats. Old bridges without hb keep their roster until disconnect.
+  function createVoiceFeed(onChange, { presenceOnly = false } = {}) {
+    let timer;
+    let members = '';
+    function update(voice, age) {
+      clearTimeout(timer);
+      const hb = voice?.hb;
+      if (Number.isFinite(hb) && hb > 0) {
+        const ttl = 3 * Math.min(60000, Math.max(1000, hb));
+        const remaining = ttl - (Number.isFinite(age) ? Math.max(0, age) : 0);
+        if (remaining <= 0) voice = null;
+        else timer = setTimeout(() => update(null), remaining);
+      }
+      // Name-only consumers need no layout work on speaking or heartbeat updates.
+      if (presenceOnly) {
+        const next = Object.keys(voice?.users || {}).filter((id) => voiceMember(voice, id)).sort().join(',');
+        if (members === next) return;
+        members = next;
+      }
+      onChange(voice || null);
+    }
+    return { update, destroy: () => clearTimeout(timer) };
+  }
+
+  // The guest and standalone plate receive the two snapshots in either order.
+  function watchGuest(render) {
+    let vdo = null, voice = null;
+    const feed = createVoiceFeed((next) => { voice = next; render(vdo, voice); });
+    window.addEventListener('svc:disconnect', () => feed.update(null));
+    window.addEventListener('svc:message', (e) => {
+      const msg = e.detail;
+      if (!msg) return;
+      const hasVdo = msg.type === 'vdoninja:update' || (msg.type === 'sync' && msg.vdoninja !== undefined);
+      if (hasVdo) vdo = msg.vdoninja || null;
+      if (msg.type === 'discord:voice:update' || (msg.type === 'sync' && msg.discordVoice !== undefined)) {
+        feed.update(msg.discordVoice, msg.age);
+      } else if (hasVdo) render(vdo, voice);
+    });
+  }
+
+  function resolvePlateEntry(vdo, selector, voice) {
     const slot = slotFor(vdo, selector);
     if (!slot) return null;
+    if (slot.mode === 'discord' && !voiceMember(voice, slot.discordUserId)) return null;
     const dir = sanitizeDirectory(vdo.directory);
+    if (slot.mode === 'discord') return findByUserId(dir, slot.discordUserId);
     if (typeof selector === 'object') {
       // The director matches role seats by exact VDO label. The broader
       // numbered-slot lookup could show a lookalike's name or socials.
       const matches = dir.filter((entry) => entry.vdoLabel === slot.label);
       return matches.length === 1 ? matches[0] : null;
-    }
-    if (slot.mode === 'discord') {
-      const uid = String(slot.discordUserId ?? '').replace(/\D/g, '');
-      return uid ? findByUserId(dir, uid) : null;
     }
     return slot.streamID ? findByLabel(dir, slot.label) : null;
   }
@@ -362,6 +428,7 @@ window.GRNameplate = (function () {
       lastSig = sig;
       if (!entry) {
         root.hidden = true;
+        name.textContent = name.title = '';
         rotator.setItems([]);
         return;
       }
@@ -380,6 +447,7 @@ window.GRNameplate = (function () {
     ICONS, icon, escapeHtml,
     sanitizeSocials, sanitizeDirectory,
     findByLabel, findByUserId, parseSlot, warnBadSlot, slotFor, resolvePlateEntry, canon, fold, hasGlyph,
+    voiceMember, createVoiceFeed, watchGuest,
     ACCENTS, accentTriplet,
     makeRotator, socialSlide,
     injectCss, buildPlate,

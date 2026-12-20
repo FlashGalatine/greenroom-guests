@@ -222,6 +222,14 @@ NOT replay after an SB restart; the sidecar re-pushes on reconnect.
   The designated director assigns eligible cameras on fresh VDO polls.
   Other editors can revoke an ineligible assignment. The waiting order and
   reconnect timers live in memory for each director load.
+- **Discord fallback.** Both role URLs accept an optional `discordSlot` from
+  1 to 4, for example `?role=winner&seat=1&discordSlot=4`. An absent or
+  vacant role seat (empty label and stream ID) can display that numbered
+  slot when it has `mode: "discord"` and the bound user is in voice. This uses the
+  numbered slot's avatar and directory lookup even without a VDO room.
+  A live camera wins and a reconnect reservation stays blank. The fallback
+  never selects a numbered webcam or changes the director's roster.
+  Duplicate seats, duplicate numbered bindings and invalid selectors fail closed.
 - **Reconnect window.** `roleReconnectSeconds` is a saved integer from 0 to
   60 for all role slots. Missing or invalid values use 10. The dock and
   director-min omit the default and preserve an explicit zero. Zero releases
@@ -305,8 +313,11 @@ NOT replay after an SB restart; the sidecar re-pushes on reconnect.
   overlay's built-in lower-third, the standalone `nameplate.html?slot=N`
   source, and the roster overlay's chip-name override. A guest with **no
   matching entry gets no nameplate** (no raw-label fallback); a webcam slot's
-  plate shows only while its label is resolved to a live `streamID`, a
-  discord-mode slot's whenever a user is bound (mirroring the PFP placeholder).
+  plate shows only while its label is resolved to a live `streamID`. Both the
+  Discord avatar and its plate require a current `discordVoice` feed with
+  `connected` and `hostInChannel` true and the bound ID in `users`. Muting
+  or deafening leaves the guest visible. A departure, a stopped bridge or
+  a socket disconnect clears both surfaces without changing the binding.
   `director-min.html` carries `directory` (and the two fields below) through its
   re-assembled pushes untouched — verify.mjs tripwires this, since a page that
   dropped them would silently erase the directory on the next auto-follow push.
@@ -445,10 +456,10 @@ NOT replay after an SB restart; the sidecar re-pushes on reconnect.
   its last state still in `discord.state`. A frame with `stopped: true` (and
   `hb: 0`, no users, offline) is the bridge's one last push before it exits: a
   signal, the `quit` command, Streamer.bot closing with exit-on-close on, or a
-  crash (then `rpc.error` says "Bridge crashed: …"). The roster and the guest
-  slot call the feed stale when three `hb` periods pass with no message (on the
-  page's own monotonic clock): the roster then counts as nobody there and the
-  glow goes out. They take `hb` only as a number (raised to 1000 ms if smaller,
+  crash (then `rpc.error` says "Bridge crashed: …"). After three missed
+  heartbeats the roster counts as empty and Discord guest pictures and
+  nameplates disappear until a fresh voice update arrives. The overlays
+  take `hb` only as a number (raised to 1000 ms if smaller,
   lowered to 60000 if larger; a payload without one is never stale), and an
   optional `age` (ms, a number on the message beside `discordVoice`: how old the
   push already was, held between 0 and three periods). Known limit: VDO Sync

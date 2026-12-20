@@ -1,5 +1,7 @@
 // Offline roster timelines for both Greenroom directors. Run with node tools/verify-role-slots.mjs.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import '../control/role-slots.js';
 
 const { role, effective, sanitize, prune, reconcile } = globalThis.GRRoles;
@@ -233,4 +235,50 @@ for (const bad of [undefined, null, false, true, '', '0', '5', [0], -1, 0.5, 61,
   assert.deepEqual(prune(cfg), [seat(1), seat(1, '', '', 'winner')]);
 }
 
-console.log('Role slots: validation, FIFO, reconnects, duplicate labels, pins, manual conflicts and broadcast overrides passed.');
+// A camera and both nameplate surfaces must agree on the guest. Winner 1
+// uses Guest 4, not Guest 1, and the old webcam label is still stored.
+{
+  const window = {};
+  runInNewContext(readFileSync(new URL('../overlay/nameplate-shared.js', import.meta.url), 'utf8'), { window });
+  const { parseSlot, slotFor, resolvePlateEntry } = window.GRNameplate;
+  const parse = (q) => parseSlot(new URLSearchParams(q));
+  const binding = parse('role=winner&seat=1&discordSlot=4');
+  const vacant = seat(1, '', '', 'winner');
+  const discord = { slot: 4, mode: 'discord', discordUserId: '404', label: 'OLD', streamID: '' };
+  const cfg = {
+    enabled: true, room: 'test', roleSlots: [vacant],
+    slots: [{ slot: 1, mode: 'discord', discordUserId: '101' }, discord],
+    directory: [{ vdoLabel: 'OLD', displayName: 'Previous' }, { discordUserId: '404', displayName: 'Voice' },
+      { vdoLabel: 'CAM', displayName: 'Camera' }],
+  };
+  assert.equal(slotFor(cfg, binding), discord, 'a vacant winner seat can show the explicitly mapped Discord slot');
+  const voice = { connected: true, hostInChannel: true, users: { '404': { speaking: false, mute: true } } };
+  for (const selector of [binding, 4]) {
+    assert.equal(resolvePlateEntry(cfg, selector), null, 'a saved binding is not proof of voice presence');
+    for (const change of [{ users: { '101': {} } }, { users: { '404': null } }, { users: { '404': [] } },
+      { users: [] }, { stopped: true }, { connected: false }, { hostInChannel: false }]) {
+      assert.equal(resolvePlateEntry(cfg, selector, { ...voice, ...change }), null);
+    }
+    assert.equal(resolvePlateEntry(cfg, selector, voice)?.displayName, 'Voice', 'a muted member is present');
+  }
+  assert.equal(slotFor(cfg, parse('role=winner')), null, 'ordinary role URLs remain camera-only');
+  assert.equal(slotFor({ ...cfg, enabled: false, room: '' }, binding), discord);
+  assert.equal(slotFor({ ...cfg, roleSlots: [] }, binding), discord);
+  assert.equal(slotFor({ ...cfg, roleSlots: [vacant, vacant] }, binding), null);
+  assert.equal(slotFor({ ...cfg, slots: [discord, discord] }, binding), null);
+  for (const change of [{ mode: 'webcam', streamID: 'old' }, { discordUserId: '' }, { discordUserId: '4x04' }]) {
+    assert.equal(slotFor({ ...cfg, slots: [{ ...discord, ...change }] }, binding), null);
+  }
+  cfg.roleSlots = [seat(1, 'CAM', 'live', 'winner')];
+  assert.equal(slotFor(cfg, binding).streamID, 'live');
+  assert.equal(resolvePlateEntry(cfg, binding)?.displayName, 'Camera');
+  assert.equal(resolvePlateEntry(cfg, binding, voice)?.displayName, 'Camera');
+  cfg.roleSlots[0].streamID = '';
+  assert.equal(slotFor(cfg, binding), null, 'a reconnect hold must not show another guest');
+  assert.equal(resolvePlateEntry(cfg, binding), null);
+  for (const query of ['discordSlot=1', 'slot=1&discordSlot=2', 'role=winner&discordSlot=',
+    'role=winner&discordSlot=5', 'role=winner&discordSlot=01', 'role=winner&discordSlot=1&discordSlot=2',
+    'role=winner&slot=1&discordSlot=4']) assert.equal(parse(query), 0, query);
+}
+
+console.log('Role slots: validation, FIFO, reconnects, duplicate labels, pins, manual conflicts, overrides and Discord fallback passed.');

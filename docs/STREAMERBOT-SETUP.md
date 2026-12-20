@@ -362,6 +362,21 @@ cameras as people arrive. You can keep using the four numbered slots alongside t
    restores everyone's saved roles. These controls do not affect a manual
    numbered camera or a Discord avatar.
 
+**Show a Discord avatar when a seat is empty.** In **Guest Slots**, set the
+numbered guest to **Discord** and pick the user. Append `&discordSlot=4`
+to the role camera and standalone nameplate URLs to use Guest 4, for example
+`?role=winner&seat=1&discordSlot=4`. Use 1 through 4 for the guest number.
+The avatar works with the VDO director off. The sidecar supplies the picture
+and speaking glow. The directory supplies the name and socials by Discord
+user ID. All three disappear when the guest leaves the channel and return
+when they rejoin. A muted guest still appears. Only a guest in the call
+without a usable picture gets a default Discord avatar.
+
+A live role camera takes priority. During a reconnect hold the source stays
+blank. When the seat becomes free, including after **Release guest**, the
+saved Discord guest appears if present in voice. Otherwise the position
+stays blank. A numbered webcam never fills in for a role camera.
+
 **Check the label before airing the camera.** Placement uses the exact VDO label
 including case, spaces and underscores. A guest can type somebody else's label.
 For a recurring guest, use the same fixed push ID in their personal invite and

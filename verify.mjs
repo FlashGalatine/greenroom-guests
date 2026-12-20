@@ -1187,7 +1187,8 @@ async function main() {
         && NP.findByLabel(dirV, 'ㅤ').displayName === 'blank' && NP.findByLabel(dirV, '⠀') === null);
       check('findByUserId: both copies strip non-digits and prefer a curated entry; resolvePlateEntry strips the slot\'s id too (GRN-216)',
         ['111', '<@111>', ' 111 ', '', 'x', 111, null].every((id) => JSON.stringify(D.findByUserId(dirV, id)) === JSON.stringify(NP.findByUserId(dirV, id))) && NP.findByUserId(dirV, '<@111>').displayName === 'b'
-        && NP.resolvePlateEntry({ slots: [{ slot: 1, mode: 'discord', discordUserId: '<@111>' }], directory: dirV.filter((e) => e && typeof e === 'object' && e.vdoLabel || false) }, 1) !== null);
+        && NP.resolvePlateEntry({ slots: [{ slot: 1, mode: 'discord', discordUserId: '<@111>' }], directory: dirV.filter((e) => e && typeof e === 'object' && e.vdoLabel || false) }, 1,
+          { connected: true, hostInChannel: true, users: { '111': {} } }) !== null);
       const xssInputs = [[{ vdoLabel: 'A', displayName: '<img src=x onerror=alert(1)>', socials: [{ platform: 'twitch', handle: '<b>x</b>' }, 7, { platform: '', handle: 'h' }, { platform: 'x' }] }],
         [{ discordUserId: '<@1104>', displayName: 'Padded' }, { discordUserId: '  1104  ', displayName: 'Padded2' }, { discordUserId: 1104, displayName: 'Num' }, { vdoLabel: '  ', discordUserId: '', displayName: 'keyless' }, { vdoLabel: 'k', displayName: '  ' }],
         { not: 'an array' }, 'junk', 7, true, [[], [null], [undefined]]];
@@ -1410,7 +1411,7 @@ async function main() {
 
     const guestRes = await fetch(`${BASE}/overlay/vdoninja-guest.html`);
     const guestBody = await guestRes.text();
-    check('/overlay/vdoninja-guest.html 200 + wired (vdoninja:update, shim)', guestRes.status === 200 && guestBody.includes('vdoninja:update') && guestBody.includes('panel-client-sb.js'));
+    check('/overlay/vdoninja-guest.html 200 + wired (guest feed, shim)', guestRes.status === 200 && guestBody.includes('GRNameplate.watchGuest(') && guestBody.includes('panel-client-sb.js'));
     check('guest overlay wired for nameplates (nameplate-shared.js)', guestBody.includes('nameplate-shared.js'));
     const rosterRes = await fetch(`${BASE}/overlay/discord-roster.html`);
     const rosterBody = await rosterRes.text();
@@ -1418,8 +1419,8 @@ async function main() {
     check('roster overlay consumes the directory (vdoninja:update)', rosterBody.includes('vdoninja:update'));
     const npRes = await fetch(`${BASE}/overlay/nameplate.html`);
     const npBody = await npRes.text();
-    check('/overlay/nameplate.html 200 + wired (vdoninja:update, both scripts)',
-      npRes.status === 200 && npBody.includes('vdoninja:update') && npBody.includes('panel-client-sb.js') && npBody.includes('nameplate-shared.js'));
+    check('/overlay/nameplate.html 200 + wired (guest feed, both scripts)',
+      npRes.status === 200 && npBody.includes('GRNameplate.watchGuest(') && npBody.includes('panel-client-sb.js') && npBody.includes('nameplate-shared.js'));
     const npjsRes = await fetch(`${BASE}/overlay/nameplate-shared.js`);
     const npjsBody = await npjsRes.text();
     check('/overlay/nameplate-shared.js 200 javascript + exports GRNameplate',

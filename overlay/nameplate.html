@@ -16,6 +16,7 @@
   Config (URL params; SERVE OVER HTTP, file:// sources ignore query params):
     ?slot=N                 which guest slot to follow (default 1)
     ?role=commentator&seat=1   role and seat instead of a numbered slot
+    &discordSlot=1          optional Discord guest (1–4) for a vacant role
     ?accent=<name|R,G,B>    cyan | magenta | neon-green | "R,G,B" triplet
     ?size=<px>              display-name font size (handle/icon scale with it)
     ?align=left|center|right   plate alignment in the source box (default center)
@@ -72,24 +73,8 @@
     nameSizePx: parseInt(P.get('size'), 10) || 0,
   });
 
-  let lastVdo = null;
-
-  function render() {
-    plate.setEntry(GRNameplate.resolvePlateEntry(lastVdo, SLOT));
-  }
-
-  // Only the vdoninja payload matters here — resolvePlateEntry never needs the
-  // discord voice feed, so discord:voice:update is deliberately ignored.
-  window.addEventListener('svc:message', (e) => {
-    const msg = e.detail;
-    if (!msg) return;
-    if (msg.type === 'vdoninja:update') {
-      lastVdo = msg.vdoninja || null;
-      render();
-    } else if (msg.type === 'sync' && msg.vdoninja !== undefined) {
-      lastVdo = msg.vdoninja || null;
-      render();
-    }
+  GRNameplate.watchGuest((vdo, voice) => {
+    plate.setEntry(GRNameplate.resolvePlateEntry(vdo, SLOT, voice));
   });
 })();
 </script>

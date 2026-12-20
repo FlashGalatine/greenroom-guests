@@ -335,4 +335,86 @@ export async function verifyRoleRender({ browser, startExtra, newPage, slot, che
     await panel.close();
   }
   check('R25c: no browser errors during release', !errors.length, errors.join(' / '));
+
+  console.log('\n[R26] Explicit Discord fallback for a vacant role seat');
+  errors.length = 0;
+  const discordUserId = '200000000000000002';
+  const avatarUrl = 'https://cdn.discordapp.com/avatars/' + discordUserId + '/caster.png';
+  const seat = { role: 'commentator', seat: 1, label: '', streamID: '' };
+  const config = {
+    ...seed, enabled: false, room: '', roleSlots: [seat],
+    slots: [seed.slots[0], slot(2, { mode: 'discord', discordUserId }), slot(3), slot(4)],
+    directory: [...seed.directory, { discordUserId, displayName: 'Voice Caster' }],
+  };
+  const pushConfig = () => prod.doAction('VDO Push', { payload: JSON.stringify(config) });
+  const voice = (speaking) => ({
+    channelId: '222', connected: true, hostInChannel: true, settings: { neonBlink: true },
+    users: { [discordUserId]: { username: 'voice', speaking, avatarUrl, mute: false, deaf: false } },
+  });
+  const pushVoice = (feed) => prod.doAction('Discord Voice Push', { payload: JSON.stringify(feed) });
+  pushConfig();
+  pushVoice(voice(true));
+  await state('R26a: seeded a voice-only show', (v) => !v.enabled && v.slots[1].discordUserId === discordUserId);
+  const [guest, standalone] = await Promise.all(paths.map(async (path) => {
+    const p = await makePage();
+    // Decode a distinct image offline so the default embed avatar cannot satisfy the test.
+    await p.route(avatarUrl, (r) => r.fulfill({ contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><circle cx="16" cy="16" r="16"/></svg>' }));
+    await p.goto(api.base + '/overlay/' + path + '.html?role=commentator&seat=1&discordSlot=2&sbport=' + ws);
+    return p;
+  }));
+  const expectPlates = (name) => Promise.all([guest, standalone].map((p) => p.waitForFunction((expected) => {
+    const plate = document.querySelector('.np-plate');
+    return plate && (expected ? !plate.hidden && plate.querySelector('.np-name')?.textContent === expected : plate.hidden);
+  }, name)));
+  const expectAvatar = async () => {
+    await guest.waitForFunction((url) => {
+      const img = document.querySelector('#dpfp:not([hidden]) img');
+      return img?.src === url && img.naturalWidth > 0 && document.querySelector('#frame').src === 'about:blank';
+    }, avatarUrl);
+    await expectPlates('Voice Caster');
+  };
+  const expectAbsent = async () => {
+    await expectPlates('');
+    await guest.waitForFunction(() => document.querySelector('#dpfp[hidden]:not(.speaking)') &&
+      document.querySelector('#frame').src === 'about:blank');
+  };
+  await expectAvatar();
+  await guest.locator('#dpfp.speaking').waitFor();
+  pushVoice(voice(false));
+  await guest.locator('#dpfp:not(.speaking)').waitFor();
+  check('R26b: with VDO off, the selected avatar, speaking glow and both directory plates follow Discord slot 2', true);
+
+  // Another participant remains in the call. Only the selected ID should keep the seat visible.
+  pushVoice({ ...voice(false), users: { '200000000000000003': {
+    username: 'other', speaking: true, avatarUrl: '', mute: false, deaf: false,
+  } } });
+  await expectAbsent();
+  pushVoice(voice(true));
+  await expectAvatar();
+  check('R26b2: voice departure and rejoin hide and restore the avatar and both nameplates without a slot edit', true);
+
+  await api.broadcast({ type: 'discord:voice:update', discordVoice: { ...voice(true), hb: 1000 }, age: 2200 });
+  await expectAbsent();
+  pushVoice(voice(false));
+  await expectAvatar();
+  check('R26b3: heartbeat expiry hides the avatar and both plates until a fresh voice update', true);
+
+  Object.assign(config, { enabled: true, room: 'roles' });
+  Object.assign(seat, { label: 'CHARLIE', streamID: 'ccc333' });
+  pushConfig();
+  await expectPlates('Charlie Prime');
+  await guest.locator('#frame[src*="view=ccc333"]').waitFor();
+  check('R26c: a live role camera replaces the avatar and both plates', await guest.locator('#dpfp').isHidden());
+  seat.streamID = '';
+  pushConfig();
+  await expectPlates('');
+  check('R26d: a reconnect reservation keeps the camera and avatar blank',
+    await guest.locator('#dpfp').isHidden() && await guest.locator('#frame').getAttribute('src') === 'about:blank');
+  seat.label = '';
+  pushConfig();
+  await expectAvatar();
+  check('R26e: a vacancy restores the selected Discord avatar and both plates without a new voice event', true);
+  await Promise.all([guest.close(), standalone.close()]);
+  check('R26f: no browser errors during Discord handoff', !errors.length, errors.join(' / '));
 }

@@ -1270,17 +1270,19 @@ async function main() {
         await wait(gN, () => (document.getElementById('frame')?.getAttribute('src') || '').includes('view=bbb222'), null, 6000) && wN.errors.length === 0, JSON.stringify(wN.errors));
       await gN.close();
 
-      // R10c: the speaking glow clears when the socket closes (GRN-139).
+      // R10c: socket loss invalidates the guest's voice presence (GRN-139).
       const glow = await startExtra({});
       glow.prod.doAction('VDO Push', { payload: JSON.stringify({ ...SEED_CONN, slots: [slot(1, { mode: 'discord', discordUserId: STREAMER }), slot(2), slot(3), slot(4)] }) });
       glow.prod.doAction('Discord Voice Push', { payload: ROSTER_STATE({ users: { [STREAMER]: { speaking: true, username: 'Ashe', avatarUrl: embed(1), mute: false, deaf: false } } }) });
       await sleep(300);
       const gG = await newPage(browser, { width: 640, height: 360 });
       await gG.goto(guestUrl(glow), { waitUntil: 'load' });
-      const glowOn = await wait(gG, () => document.getElementById('dpfp')?.classList.contains('speaking') === true, null, 6000);
+      const glowOn = await wait(gG, () => document.querySelector('#dpfp.speaking:not([hidden])') &&
+        document.querySelector('.np-plate:not([hidden])'), null, 6000);
       glow.proc.kill(); // Streamer.bot goes away while the guest is lit
-      const glowOff = await wait(gG, () => { const d = document.getElementById('dpfp'); return !!d && !d.classList.contains('speaking') && !d.hidden; }, null, 6000);
-      check('R10c: the speaking glow shows, then clears when the socket closes (the avatar stays)', glowOn && glowOff, `on=${glowOn} off=${glowOff}`);
+      const glowOff = await wait(gG, () => document.querySelector('#dpfp[hidden]:not(.speaking)') &&
+        document.querySelector('.np-plate[hidden]'), null, 6000);
+      check('R10c: socket closure clears the Discord avatar, speaking glow and plate', glowOn && glowOff, `on=${glowOn} off=${glowOff}`);
       await gG.close();
 
       // R10d: acks and Hello (GRN-125, GRN-57). Delay between a page's WebSocket open and its VDO Sync.
@@ -3057,12 +3059,13 @@ async function main() {
         // a slot in Discord mode needs no vdo.ninja: no banner over its avatar
         const dseed = mkSeed({ slots: [slot(1, { mode: 'discord', discordUserId: '200000000000000001' }), slot(2), slot(3), slot(4)] });
         const y = await seededMock(dseed);
+        y.prod.doAction('Discord Voice Push', { payload: ROSTER_STATE() });
         const q = await newPage(browser, { width: 640, height: 360 });
         await q.addInitScript('Object.defineProperty(window, "isSecureContext", { value: false });');
         await q.goto(y.api.base + '/overlay/vdoninja-guest.html?slot=1&sbport=' + y.ws, { waitUntil: 'load' });
-        await wait(q, () => !!document.getElementById('dpfp') && !document.getElementById('dpfp').hidden, null, 8000);
+        const avatar = await wait(q, () => document.querySelector('#dpfp:not([hidden])'), null, 8000);
         const shown = await q.evaluate(() => { const e = document.getElementById('insecure'); return !!e && getComputedStyle(e).display !== 'none' && !e.hidden; });
-        check('R16f2: …but a Discord-mode slot on that origin shows no banner', !shown);
+        check('R16f2: an in-call Discord guest on that origin shows an avatar with no banner', avatar && !shown);
         await q.close();
       }
       // (g) director-min fills a missing viewFlags with the default, like the dock (GRN-131).
@@ -4613,7 +4616,7 @@ async function main() {
       const adds = async (page) => { await sleep(50); return page.evaluate(() => window.__adds); };
       const resetAdds = async (page) => { await sleep(50); await page.evaluate(() => { window.__adds = 0; }); };
 
-      // (a) a bridge that died: three missed heartbeats and the roster hides (hideWhenAbsent), the guest slot's glow goes out; a push brings both back
+      // (a) Three missed heartbeats hide the roster and the numbered guest until the next voice push.
       {
         const x = await startExtra({});
         x.prod.doAction('VDO Push', { payload: JSON.stringify(DISCORD_SLOT_VDO) });
@@ -4625,14 +4628,17 @@ async function main() {
         await guest.goto(`${x.api.base}/overlay/vdoninja-guest.html?slot=1&sbport=${x.ws}`, { waitUntil: 'load' });
         x.prod.doAction('Discord Voice Push', { payload: JSON.stringify(speaking) });
         const live = await wait(roster, () => !document.body.classList.contains('absent') && document.querySelectorAll('.member').length === 3, null, 6000);
-        const glow = await wait(guest, () => document.getElementById('dpfp') && document.getElementById('dpfp').classList.contains('speaking'), null, 6000);
-        check('R20a: a feed with hb shows the roster and the guest-slot glow while it is live', live && glow, JSON.stringify({ live, glow }));
+        const guestLive = () => wait(guest, () => document.querySelector('#dpfp.speaking:not([hidden])') &&
+          document.querySelector('.np-plate:not([hidden]) .np-name')?.textContent === 'Ashe of Outland', null, 6000);
+        const glow = await guestLive();
+        check('R20a: a live feed shows the roster, speaking avatar and guest nameplate', live && glow, JSON.stringify({ live, glow }));
         const goneStale = await wait(roster, () => document.body.classList.contains('absent'), null, 6000);
-        const glowOut = await wait(guest, () => !document.getElementById('dpfp').classList.contains('speaking'), null, 3000);
-        check('R20a2: the bridge is killed (no more pushes): after three missed heartbeats the roster hides as if nobody were there, and the guest slot stops glowing', goneStale && glowOut, JSON.stringify({ goneStale, glowOut }));
+        const glowOut = await wait(guest, () => document.querySelector('#dpfp[hidden]:not(.speaking)') &&
+          document.querySelector('.np-plate[hidden]'), null, 3000);
+        check('R20a2: three missed heartbeats hide the roster, avatar, glow and nameplate', goneStale && glowOut, JSON.stringify({ goneStale, glowOut }));
         x.prod.doAction('Discord Voice Push', { payload: JSON.stringify(speaking) });
         const back = await wait(roster, () => !document.body.classList.contains('absent'), null, 4000);
-        check('R20a3: …and a push from the restarted bridge brings the roster back', back, '');
+        check('R20a3: the next voice push restores the roster, speaking avatar and nameplate', back && await guestLive(), '');
         await roster.close(); await guest.close();
       }
       // (b) no hb (an older bridge, one replayed push): never stale, however long it has been (a minute of time passing, in the page's clocks, stands in

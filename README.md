@@ -8,7 +8,8 @@ their slot re-acquires them automatically within ~2.5 s. Plus a standalone
 Discord voice-channel overlay (the StreamKit-style roster, rebuilt): avatars
 with a speaking glow, **mute/deaf badges**, streamer-first ordering, themeable
 with CSS variables. A guest slot can also show a Discord user's avatar instead
-of a camera — the "voice-only guest" placeholder that lights up when they talk.
+of a camera while they are in the voice channel. The avatar lights up when
+they talk. Leaving hides their avatar and nameplate until they rejoin.
 A **guest directory** maps a VDO.ninja label and/or Discord user to an on-stream
 display name + social handles, rendered as a **nameplate** (lower-third in the
 slot, or a freely positioned standalone source) whenever that guest is live. It
