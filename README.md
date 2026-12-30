@@ -109,7 +109,7 @@ or click **<> Code → Download ZIP** on the repo page and extract it.
 1. Copy [the bridge profile](sidecar/bridge-profile.example.json) to
    `sidecar/bridge-profile.json`. Set the exact Streamer.bot instance name,
    its endpoint and a unique guard port. Give each installation a separate
-   sidecar folder outside all HTTP maps. Run `cd sidecar && npm ci` (Node ≥ 22.12; if you start the bridge from Streamer.bot's
+   sidecar folder outside all HTTP maps. Run `npm --prefix sidecar ci` (Node ≥ 22.12; if you start the bridge from Streamer.bot's
    `Discord Bridge Start` action, **restart Streamer.bot after installing Node**: it reads its
    PATH only when it starts). The details of steps 1 to 3 are in
    [docs/STREAMERBOT-SETUP.md](docs/STREAMERBOT-SETUP.md), §5.
@@ -266,7 +266,7 @@ profile migration checks and proposed work. The steps below cover released versi
 ## Verification (no Streamer.bot, Discord, or camera needed)
 
 ```
-npm install          # root deps: ws (also used by the backup CLI) and playwright-core (dev, for verify:render)
+npm ci               # root deps: ws (also used by the backup CLI) and playwright-core (dev, for verify:render)
 npm --prefix sidecar ci   # the Discord bridge's dependencies; verify needs them for its sidecar sections
 npm run verify       # checks: transport, both push round-trips (incl. the guest
                      # directory), persisted-vs-non-persisted restart semantics, the
@@ -276,19 +276,19 @@ npm run verify       # checks: transport, both push round-trips (incl. the guest
                      # round-trip, malformed-guestList parser, the directory core
                      # (sanitizers + auto-add: fixpoint, order-independent, ignore
                      # list), HTTP serving + tripwires (incl. "no token string in
-                     # control.html" and the director-min directory strip-guard)
+                     # control.html")
 npm run verify:render  # real-browser checks: guest slot URL assembly + the
                        # auto-follow REJOIN swap driven by a scripted fake director,
                        # nameplates (lower-third + standalone + rotator + hide rules),
                        # PFP glow, roster badges/order/hide + directory name override,
                        # a 20-user 100 ms burst, control page hydrate/edit/USE, and
                        # the directory UI (collapsed rows, search, auto-populate,
-                       # rename-clears-auto, remove-stays-removed)
+                       # rename-clears-auto, remove-stays-removed). R9d checks
+                       # director-min preserves the directory and its auto-add settings.
 npm run verify:cs      # compiles the three state actions as shipped (the C# compiler
                        # that comes with .NET Framework 4, against mscorlib only) and
                        # runs them against a stub of Streamer.bot: every frame, the
-                       # broadcast-before-cache order, the strict JSON check. Skips
-                       # itself when no C# compiler is found. Set
+                       # broadcast-before-cache order, the strict JSON check. Set
                        # GREENROOM_NEWTONSOFT_DLL to Streamer.bot's Newtonsoft.Json.dll
                        # and it also re-parses each frame the way Streamer.bot does,
                        # which is what the date-shaped guest label checks need.
@@ -303,9 +303,25 @@ npm run mock:bridge  # token-less fake Discord bridge (drives the roster live). 
                      #      (bash)        SB_WS_URL=ws://127.0.0.1:8080/ npm run mock:bridge -- --allow-real-sb
 ```
 
-The C# in `actions/` is only text-checked by `npm run verify` (section [6]); where a .NET Framework C# compiler is found,
-`npm run verify:cs` (the three state actions) and verify section [6b] (Discord Bridge Start and Discord Voice Command) also compile
-it and run it against a stub of Streamer.bot. No suite compiles it inside Streamer.bot, and the mock never launches the bridge.
+Run the suites one at a time, or use separate clean trees with distinct
+`SB_HTTP_PORT`, `SB_WS_PORT` and `VERIFY_GUARD_BASE` ranges. The full browser
+run prints its screenshot directory. It creates a new folder in the system
+temp directory or under `GREENROOM_TEST_OUTPUT` outside the checkout.
+The backup checks still reject any new file in the project root.
+
+The Node suite compiles Discord Bridge Start and Discord Voice Command.
+The C# suite compiles the other three actions against a stub. Both use
+`GREENROOM_CSC` when set, otherwise they look in the 64-bit and 32-bit
+.NET Framework 4 folders. Set `GREENROOM_NEWTONSOFT_DLL` to the installed
+bot’s `Newtonsoft.Json.dll` to exercise its serializer. An explicitly supplied
+`GREENROOM_PRIVATE_LABELS` file must contain a JSON array with at least
+one string. These checks run outside Streamer.bot.
+
+Exit 0 means the selected checks passed. Exit 1 means an assertion failed.
+Exit 2 identifies a caught suite error. Exit 3 means incomplete coverage,
+including a missing compiler or serializer. Only a full run with no skips or
+errors counts for release. See the [mutation guide](tools/mutation/README.md)
+for interpreting a deliberate failure.
 
 The mocks prove the protocol and the pixels; what only a live session can prove
 (real vdo.ninja shapes, real bot voice handshake, the 100 ms coalesce floor, the

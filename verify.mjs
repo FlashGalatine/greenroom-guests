@@ -17,8 +17,8 @@
 //       broadcasts and echoes state changes back through the REAL bus path.
 //   [5] defensive parser — control/vdo-parse.js never throws on malformed guestLists.
 //   [6] HTTP + tripwires — SB-style Path->Folder serving, load-bearing strings in
-//       every wired file (incl. the nameplate surfaces + the director-min
-//       directory strip-guard), and control.html must NOT contain "botToken".
+//       every wired file including both nameplate surfaces. The directory
+//       round trip through director-min is a browser check in R9.
 //   [6b] the two launching C# actions are compiled and run against a stubbed Streamer.bot.
 //   [6c] fixtures and packaging: no real-looking Discord IDs, the screenshot tool is offline, package.json is private.
 //
@@ -28,7 +28,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer, connect as netConnect } from 'node:net';
 import { createServer as createHttp } from 'node:http';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { readFile, rm, mkdtemp, writeFile, readdir, mkdir, stat, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, dirname, basename } from 'node:path';
@@ -38,6 +38,8 @@ import './tools/verify-role-slots.mjs';
 import { verifySchedule } from './tools/verify-schedule.mjs';
 import { verifyBridgeProfile } from './tools/verify-bridge-profile.mjs';
 import { verifyVoicePolicy } from './tools/verify-voice-policy.mjs';
+import { findCompiler, results, rootInventory } from './tools/verification.mjs';
+import { verifyHarness } from './tools/verify-harness.mjs';
 import { verifyRecovery } from './tools/verify-recovery.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -47,12 +49,9 @@ const BASE = `http://127.0.0.1:${HTTP_PORT}`;
 const GUARD_BASE = Number(process.env.VERIFY_GUARD_BASE) || 7591; // the sidecars' single-instance guard ports: base, +1, +2 (outside the 749x block the components claim)
 const WS_URL = `ws://127.0.0.1:${WS_PORT}/`;
 
-let passed = 0, failed = 0;
+const report = results();
+const { check } = report;
 const scratchDirs = []; // temp folders the checks made; removed at the end even when a check threw
-function check(name, ok, detail) {
-  if (ok) { passed++; console.log(`  PASS  ${name}`); }
-  else { failed++; console.log(`  FAIL  ${name}${detail ? ' — ' + detail : ''}`); }
-}
 
 async function rejects(promise) {
   try { await promise; return false; } catch { return true; }
@@ -74,8 +73,7 @@ const ENV_KEEP = ['PATH', 'Path', 'PATHEXT', 'SystemRoot', 'SYSTEMROOT', 'windir
 // Nothing a harness child starts may read or write the real per-install files (sidecar/discord-tokens.json, sidecar/discord-voice-config.json):
 // the bridge and backup.mjs fall back to them when DISCORD_BRIDGE_TOKENS / DISCORD_BRIDGE_CONFIG are not set, so every child gets paths of a scratch
 // folder by default (a test that needs its own passes its own).
-const NO_INSTALL = resolve(tmpdir(), 'greenroom-verify-noinstall-' + process.pid);
-mkdirSync(NO_INSTALL, { recursive: true });
+const NO_INSTALL = mkdtempSync(resolve(tmpdir(), 'greenroom-verify-'));
 process.on('exit', () => { try { rmSync(NO_INSTALL, { recursive: true, force: true }); } catch { /* best effort */ } });
 function cleanEnv(extra = {}) {
   const env = {};
@@ -120,7 +118,7 @@ function runNode(args, extraEnv = {}) {
   return new Promise((res) => {
     const child = spawn(process.execPath, args, {
       cwd: __dirname, stdio: ['ignore', 'pipe', 'pipe'],
-      env: cleanEnv({ SB_HTTP_PORT: String(HTTP_PORT), SB_WS_PORT: String(WS_PORT), SB_WS_URL: WS_URL, ...extraEnv }),
+      env: cleanEnv({ SB_HTTP_PORT: String(HTTP_PORT), SB_WS_PORT: String(WS_PORT), ...(extraEnv.SB_WS_PORT ? {} : { SB_WS_URL: WS_URL }), ...extraEnv }),
     });
     let out = '';
     child.stdout.setEncoding('utf8'); child.stdout.on('data', (d) => (out += d));
@@ -297,6 +295,7 @@ async function main() {
   let bridge;
   let sidecar;
   try {
+    await verifyHarness(check, NO_INSTALL, cleanEnv());
     mock = await startMock();
     console.log(`mock SB up (:${HTTP_PORT} HTTP, :${WS_PORT} WS)\n`);
     // The READY line says the mock is up; this says it is OUR mock, on our own port, before any client opens (GRN-200).
@@ -474,7 +473,7 @@ async function main() {
           o1.vdoninja && o1.vdoninja.room === 'testroom' && !('vdoninjaJson' in o1) && JSON.stringify(o1.vdoninja.slots) === JSON.stringify(VDO_PAYLOAD.slots), JSON.stringify(o1).slice(0, 120));
 
         // Backup against an older actions paste (the deploy order runs it BEFORE the actions are updated).
-        const bkFile = resolve(__dirname, '.verify-backup-object.json');
+        const bkFile = resolve(NO_INSTALL, '.verify-backup-object.json');
         await rm(bkFile, { force: true });
         const bkSave = await runNode(['backup.mjs', 'save', bkFile], { SB_WS_PORT: String(objMock.wsPort), SB_WS_URL: objMock.url });
         let bk = null; try { bk = JSON.parse(await readFile(bkFile, 'utf8')); } catch { /* left null */ }
@@ -522,7 +521,7 @@ async function main() {
           o5.type === 'vdo:error' && await rejects(objP.events.next(600, byType('discord:voice:update'), 'a discord replay')), JSON.stringify(o5).slice(0, 160));
         {
           // A damaged old store also cannot authorize a recovery override.
-          const oorSnap = resolve(__dirname, '.verify-backup-oor.json');
+          const oorSnap = resolve(NO_INSTALL, '.verify-backup-oor.json');
           await writeFile(oorSnap, JSON.stringify({ ...bk, vdoninja: JSON.parse(labelled(REWRITE_LABEL)) }));
           const scratchOor = await mkdtemp(resolve(tmpdir(), 'greenroom-bk3c-'));
           scratchDirs.push(scratchOor);
@@ -782,12 +781,15 @@ async function main() {
       check('…but does once the backoff has passed', L.calls.some((c) => c === 'retrying:2'), L.calls.join());
       L.loop.onMessage(ev('http://127.0.0.1:7475', good));
       check('a reply ends the silence and the retry count', L.calls.slice(-1)[0] === 'reply:1' && L.loop.retries === 0);
-      // nudge: only when nothing has ever answered
+      // A manual nudge reloads a silent frame, even if it answered earlier.
       L = mkLoop();
       L.loop.start('http://127.0.0.1:7475/mock/vdo-director.html?director=r'); L.advance(8000); L.loop.tick(); L.loop.nudge(); L.flush();
       const nudged = L.calls.filter((c) => c === 'connecting').length === 2;
-      L.loop.onMessage(ev('http://127.0.0.1:7475', good)); L.calls.length = 0; L.loop.nudge(); L.flush();
-      check('nudge (the room was saved again) reloads a frame that has gone quiet, and leaves a working one alone', true);
+      L.loop.onMessage(ev('http://127.0.0.1:7475', good));
+      const responded = L.calls.at(-1) === 'reply:1', workingSession = L.loop.sess;
+      L.calls.length = 0; L.loop.nudge(); L.flush();
+      check('nudge (the room was saved again) reloads a frame that has gone quiet, and leaves a working one alone',
+        nudged && responded && L.loop.sess === workingSession && L.calls.length === 0, JSON.stringify({ nudged, responded, calls: L.calls }));
       L.loop.stop();
       check('stop points the frame at about:blank and ends the loop', L.frame.src === 'about:blank' && L.loop.url === '');
       // ── review fixes ──
@@ -1025,7 +1027,7 @@ async function main() {
         && F('Guest_One') === 'guest one' && C('Alpha') !== C('alpha') && F('Alpha') === F('alpha'));
       check('canon: NFC twins match and invisible characters (ZWSP, ZWJ, soft hyphen) vanish from the key, while the stored label is untouched',
         C('Café') === C('Café') && C('Al​pha') === 'Alpha' && C('A‍lpha') === 'Alpha' && C('Al­pha') === 'Alpha'
-        && D.findByLabel([{ vdoLabel: 'Al​pha', displayName: 'x' }], 'Alpha').vdoLabel === 'Al​pha');
+        && D.findByLabel([{ vdoLabel: 'Al​pha', displayName: 'x' }], 'Alpha')?.vdoLabel === 'Al​pha');
       check('canon is idempotent and never throws (nested escapes, hidden characters that rebuild an entity, junk, very long text)',
         ['&amp;amp;amp;amp;x', '&a​mp;amp;', '__a__', null, undefined, 7, {}, '​', 'x'.repeat(5000)].every((x) => C(C(x)) === C(x))
         && ['\u0130', 'ss\u00DF', '\u01C5', '\u0391\u03A3', 'I\u0307', 'Tom &AMP;amp; Jerry', '&amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;amp;x', '\u0130\u0307', '&#x130;', '\u0130'.repeat(300)].every((x) => F(F(x)) === F(x)));
@@ -1033,8 +1035,10 @@ async function main() {
         D.labelKey('Guest_One') === D.labelKey('guest one') && D.labelKey('GUEST  ONE') === 'vdo:guest one' && D.labelKey(' Alpha ') === 'vdo:alpha');
       const dupDir = [{ vdoLabel: 'bob', displayName: 'Auto Bob', auto: true }, { vdoLabel: 'Bob', displayName: 'Curated Bob', auto: false }, { vdoLabel: 'BOB', displayName: 'Auto BOB', auto: true }];
       check('findByLabel: the exact-case entry wins, then a curated entry over an auto one, then array order',
-        D.findByLabel(dupDir, 'bob').displayName === 'Auto Bob' && D.findByLabel(dupDir, 'Bob').displayName === 'Curated Bob' && D.findByLabel(dupDir, 'BOB').displayName === 'Auto BOB'
-        && D.findByLabel(dupDir, 'bOb').displayName === 'Curated Bob' && D.findByLabel([dupDir[0], dupDir[2]], 'bOb').displayName === 'Auto Bob' && D.findByLabel(dupDir, '') === null && D.findByLabel(null, 'x') === null);
+        D.findByLabel(dupDir, 'bob') === dupDir[0] && D.findByLabel(dupDir, 'Bob') === dupDir[1] &&
+        D.findByLabel(dupDir, 'BOB') === dupDir[2] && D.findByLabel(dupDir, 'bOb') === dupDir[1] &&
+        D.findByLabel([dupDir[0], dupDir[2]], 'bOb') === dupDir[0] &&
+        D.findByLabel(dupDir, '') === null && D.findByLabel(null, 'x') === null);
       check('findByLabel: underscores, escapes and spacing are the same label ("Guest_One" ~ "Guest One" ~ "Tom &amp;amp; Jerry" ~ "Tom & Jerry")',
         D.findByLabel([{ vdoLabel: 'Guest One' }], 'Guest_One') !== null && D.findByLabel([{ vdoLabel: 'Tom & Jerry' }], 'Tom &amp;amp; Jerry') !== null && D.findByLabel([{ vdoLabel: '<b>' }], '&lt;b&gt;') !== null);
       check('findByUserId: digits only, a curated entry beats an auto one for the same user',
@@ -1230,8 +1234,8 @@ async function main() {
         { vdoLabel: '<b>', displayName: 'tag' }, null, 7, { displayName: 'no label' }];
       check('both lookup copies answer identically over curated-after-auto, case twins, double-escaped, underscore, invisible and NFC vectors',
         labelsV.every((l) => D.canon(l) === NP.canon(l) && D.fold(l) === NP.fold(l) && JSON.stringify(D.findByLabel(dirV, l)) === JSON.stringify(NP.findByLabel(dirV, l)))
-        && NP.findByLabel(dirV, 'GUEST ONE').displayName === 'b' && NP.findByLabel(dirV, 'Tom &amp;amp; Jerry').displayName === 'tj' && NP.findByLabel(dirV, 'Guest_One').displayName === 'a' /* exact canon beats the curated inexact one */
-        && NP.findByLabel(dirV, 'ㅤ').displayName === 'blank' && NP.findByLabel(dirV, '⠀') === null);
+        && NP.findByLabel(dirV, 'GUEST ONE')?.displayName === 'b' && NP.findByLabel(dirV, 'Tom &amp;amp; Jerry')?.displayName === 'tj' && NP.findByLabel(dirV, 'Guest_One')?.displayName === 'a' /* exact canon beats the curated inexact one */
+        && NP.findByLabel(dirV, 'ㅤ')?.displayName === 'blank' && NP.findByLabel(dirV, '⠀') === null);
       check('findByUserId: both copies strip non-digits and prefer a curated entry; resolvePlateEntry strips the slot\'s id too (GRN-216)',
         ['111', '<@111>', ' 111 ', '', 'x', 111, null].every((id) => JSON.stringify(D.findByUserId(dirV, id)) === JSON.stringify(NP.findByUserId(dirV, id))) && NP.findByUserId(dirV, '<@111>').displayName === 'b'
         && NP.resolvePlateEntry({ slots: [{ slot: 1, mode: 'discord', discordUserId: '<@111>' }], directory: dirV.filter((e) => e && typeof e === 'object' && e.vdoLabel || false) }, 1,
@@ -1593,9 +1597,9 @@ async function main() {
       check('discord-voice-command.cs: the log line is sanitised and capped (Safe), and the command itself is not concatenated into a log call as it came (GRN-16)',
         cmdSrc.includes('Safe(command, 40)') && !/Log(Info|Warn)\([^;]*\+\s*command\s*\)/.test(cmdSrc) && !/Log(Info|Warn)\([^;]*\+\s*ex\s*\)/.test(cmdSrc));
 
-      const CSC = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';
-      if (!existsSync(CSC)) {
-        console.log('  (the compile-and-run checks of [6b] are skipped: no .NET Framework csc.exe on this machine)');
+      const CSC = findCompiler();
+      if (!CSC) {
+        report.skip('[6b] Set GREENROOM_CSC to the .NET Framework compiler to test the launcher.');
       } else {
         const cdir = await mkdtemp(resolve(tmpdir(), 'greenroom-cs18-'));
         scratchDirs.push(cdir);
@@ -1618,8 +1622,8 @@ async function main() {
           child.on('exit', (code) => { clearTimeout(timer); res({ code, out }); });
           child.on('error', (e) => { clearTimeout(timer); res({ code: -1, out: String(e && e.message) }); });
         });
-        const MSCORLIB = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\mscorlib.dll';
-        const SYSTEM_DLL = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\System.dll';
+        const MSCORLIB = resolve(dirname(CSC), 'mscorlib.dll');
+        const SYSTEM_DLL = resolve(dirname(CSC), 'System.dll');
         // Only what Streamer.bot gives an action: mscorlib, and System.dll where the action needs it (the docs' References step). No default references.
         const build = async (name, src, o) => {
           const body = '\uFEFF' + src.replace(/\r\n/g, '\n').replace('public class CPHInline', 'public class CPHInline : CPHInlineBase');
@@ -1694,7 +1698,7 @@ async function main() {
             const fb = await runExe(CSC, ['/nologo', '/noconfig', '/nostdlib+', '/r:' + MSCORLIB, '/target:exe', '/out:' + resolve(fakeDir, 'node.exe'), resolve(cdir, 'fakenode.cs')]);
             const pathFirst = await go(await mk('pathfirst', { 'discord-bridge.mjs': 'process.exit(0);\n' }, true), { PATH: fakeDir + ';' + resolve(process.env.SystemRoot || 'C:\\Windows', 'System32') });
             check('[6b] GRN-132: a node.exe the user put first in PATH is the one that runs (the Program Files copy is only the fallback): the fake node.exe that exits 7 is reported', fb.code === 0 && /WARN .*bridge exited with code 7/.test(pathFirst.out) && /RESULT False/.test(pathFirst.out), JSON.stringify({ fb: fb.out.slice(0, 200), out: pathFirst.out.slice(0, 300) }));
-          } else console.log('  (the node-search check of [6b] is skipped: Node is not under Program Files on this machine)');
+          } else report.skip('[6b] Node is not installed under Program Files for the fallback search.');
           await new Promise((r) => setTimeout(r, 3200)); // (the stub that stays up for 2.6 s has ended by now: its folder can go)
         }
       }
@@ -1720,7 +1724,7 @@ async function main() {
       const textExt = /\.(mjs|cjs|js|html|md|json|cs|bat|txt|yml|yaml)$/i;
       // The files a set-up kit holds that are NOT part of the project (gitignored, per install): the bot token file, the saved voice config
       // (a streamer's real server and channel IDs), backups, atomic-write leftovers, the tests' own scratch files. They are neither read nor named.
-      const perInstall = (rel, name) => /^sidecar\/discord-(tokens|voice-config)\.json$/.test(rel) || /\.(tmp)$/.test(name) || /\.corrupt-/.test(name) || /^vdo-state-.*\.json$/.test(name) || name.startsWith('.verify-');
+      const perInstall = (rel, name) => /^sidecar\/(?:bridge-profile|discord-(tokens|voice-config))\.json$/.test(rel) || /\.(tmp)$/.test(name) || /\.corrupt-/.test(name) || /^vdo-state-.*\.json$/.test(name) || name.startsWith('.verify-');
       const scanForIds = async (root) => {
         const files = [], odd = [];
         const walk = async (dir) => {
@@ -1748,10 +1752,11 @@ async function main() {
       await writeFile(resolve(idTree, 'ok.md'), 'an id like 200000000000000001 and 123456789012345678 is fine\n');
       await writeFile(resolve(idTree, 'sidecar', 'discord-voice-config.json'), `{ "current": { "serverId": "${REAL}" } }`);
       await writeFile(resolve(idTree, 'sidecar', 'discord-tokens.json'), `{ "botToken": "x", "note": "${REAL}" }`);
+      await writeFile(resolve(idTree, 'sidecar', 'bridge-profile.json'), `{ "instance": "${REAL}" }`);
       await writeFile(resolve(idTree, 'backups', 'b.json'), `{ "id": "${REAL}" }`);
       const probe = await scanForIds(idTree);
       check('GRN-47 (scanner): a real-looking ID in a source file is found; the same in the token file, the saved voice config or backups/ is neither read nor named; made-up IDs pass',
-        probe.odd.join() === 'src.js' && probe.files.some((f) => f.rel === 'ok.md') && !probe.files.some((f) => /discord-(tokens|voice-config)|^backups/.test(f.rel)), JSON.stringify({ odd: probe.odd, files: probe.files.map((f) => f.rel) }));
+        probe.odd.join() === 'src.js' && probe.files.some((f) => f.rel === 'ok.md') && !probe.files.some((f) => /bridge-profile\.json|discord-(tokens|voice-config)|^backups/.test(f.rel)), JSON.stringify({ odd: probe.odd, files: probe.files.map((f) => f.rel) }));
       const scan = await scanForIds(__dirname);
       check('GRN-47: no source, test or doc file holds a real-looking Discord ID (every 17-20 digit number is a made-up one); the per-install files (token file, voice config, backups) are not read', scan.files.length > 30 && scan.odd.length === 0, scan.odd.slice(0, 8).join(', '));
       const shots = await readFile(resolve(__dirname, 'tools', 'shots.mjs'), 'utf8');
@@ -1833,8 +1838,8 @@ async function main() {
     console.log('\n[7] real sidecar (token-less): bus layer end-to-end');
     bridge.kill();
     await new Promise((r) => setTimeout(r, 300));
-    const scratchCfg = resolve(__dirname, '.verify-bridge-config.json');
-    const scratchTok = resolve(__dirname, '.verify-bridge-tokens.json');
+    const scratchCfg = resolve(NO_INSTALL, '.verify-bridge-config.json');
+    const scratchTok = resolve(NO_INSTALL, '.verify-bridge-tokens.json');
     await rm(scratchCfg, { force: true });
     await rm(scratchTok, { force: true });
     sidecar = await startChild('sidecar/discord-bridge.mjs', 'Connected to Streamer.bot', {
@@ -1906,10 +1911,10 @@ async function main() {
     console.log('\n[8] exit-on-SB-close: closing Streamer.bot disconnects + quits (opt-in)');
     const EXIT_HTTP = Number(process.env.SB_EXIT_HTTP_PORT) || HTTP_PORT + 100; // derived, so this and verify:render can run together
     const EXIT_WS = Number(process.env.SB_EXIT_WS_PORT) || WS_PORT + 100;
-    const onCfg = resolve(__dirname, '.verify-exit-on-config.json');
-    const onTok = resolve(__dirname, '.verify-exit-on-tokens.json');
-    const offCfg = resolve(__dirname, '.verify-exit-off-config.json');
-    const offTok = resolve(__dirname, '.verify-exit-off-tokens.json');
+    const onCfg = resolve(NO_INSTALL, '.verify-exit-on-config.json');
+    const onTok = resolve(NO_INSTALL, '.verify-exit-on-tokens.json');
+    const offCfg = resolve(NO_INSTALL, '.verify-exit-off-config.json');
+    const offTok = resolve(NO_INSTALL, '.verify-exit-off-tokens.json');
     let exitMock, onSc, offSc;
     try {
       await Promise.all([onCfg, onTok, offCfg, offTok].map((p) => rm(p, { force: true })));
@@ -3877,8 +3882,11 @@ async function main() {
           // (A) the peer says it is the mock: not served, unless GREENROOM_ALLOW_MOCK=1
           {
             const a = await rig({ env: noMock, noWait: true });
+            // Cold process startup can exceed two seconds under parallel load.
+            // Start the observation interval only once the refusal is visible.
+            await until(() => /says it is the Greenroom mock/.test(a.out) || a.code !== null, 6000);
             await nap(2000);
-            check('[8f] GRN-195: a peer that says it is the Greenroom mock is not served (GREENROOM_ALLOW_MOCK unset): the bridge says so, subscribes to nothing and pushes nothing, and stays up', /says it is the Greenroom mock/.test(a.out) && a.got.length === 0 && a.code === null, JSON.stringify({ out: a.out.slice(-300), got: a.got.length, code: a.code }));
+            check('[8f] GRN-195: a peer that says it is the Greenroom mock is not served (GREENROOM_ALLOW_MOCK disabled): the bridge says so, subscribes to nothing and pushes nothing, and stays up', /says it is the Greenroom mock/.test(a.out) && a.got.length === 0 && a.code === null, JSON.stringify({ out: a.out.slice(-300), got: a.got.length, code: a.code }));
           }
           // (A2) a peer the bridge refused (it says it is the mock, or it says nothing) pushes commands anyway: none is obeyed (GRN-195)
           for (const [label, hello] of [['mock', { request: 'Hello', info: { name: 'greenroom-mock', source: 'mock' } }], ['silent', null]]) {
@@ -4083,7 +4091,7 @@ async function main() {
     // The shared mock still holds VDO_PAYLOAD from [2] (room 'testroom', 2 directory
     // entries). Snapshot it, mutate SB's vdo.state, restore the file, confirm revert.
     console.log('\n[9] config backup CLI: backup.mjs save + restore round-trip');
-    const backupFile = resolve(__dirname, '.verify-backup.json');
+    const backupFile = resolve(NO_INSTALL, '.verify-backup.json');
     await rm(backupFile, { force: true });
     const bkDir = await mkdtemp(resolve(tmpdir(), 'greenroom-bk9-')); // restore's pre-restore snapshots go here, never into backups/
     scratchDirs.push(bkDir);
@@ -4166,7 +4174,7 @@ async function main() {
       newerRestore.code !== 0 && /newer Greenroom/.test(newerRestore.out)
       && sameJson((await (await fetch(`${BASE}/mock/state`)).json()).vdo, newerState), newerRestore.out);
 
-    const bogus = await runNode(['backup.mjs', 'restore', resolve(__dirname, '.verify-nope-missing.json'), '--yes'], bkEnv);
+    const bogus = await runNode(['backup.mjs', 'restore', resolve(NO_INSTALL, '.verify-nope-missing.json'), '--yes'], bkEnv);
     check('restore of a missing/garbage file exits non-zero (refuses to push junk)', bogus.code !== 0, `code=${bogus.code}`);
     mutator.close();
     await rm(backupFile, { force: true });
@@ -4258,7 +4266,13 @@ async function main() {
           const bad = [];
           for (const v of variants) {
             const r = await settle(v);
-            if (!(r.status === 200 && sbOf(r.url) === String(m10.wsPort))) bad.push(v + ' -> ' + r.status + ' ' + r.url + ' (' + r.hops + ' hops)');
+            // The redirect itself is portable. A mixed-case path may legitimately
+            // be missing on disk, so check the canonical page with the same query too.
+            const canonical = r.url.replace(/\.html\?/i, '.html?');
+            const mixed = canonical !== r.url;
+            const served = r.status === 200 || (mixed && r.status === 404 &&
+              !existsSync(resolve(__dirname, '.' + v.split('?')[0])) && (await hop(canonical)).status === 200);
+            if (!(served && r.hops === 1 && sbOf(r.url) === String(m10.wsPort))) bad.push(v + ' -> ' + r.status + ' ' + r.url + ' (' + r.hops + ' hops)');
           }
           check('pages are only served with this mock\'s ?sbport as a BROWSER reads it: an upper-case extension, a second "?" or a stray "?" after the key are redirected (once) to a URL whose sbport is this mock\'s, never served bare and never looped',
             bad.length === 0, JSON.stringify(bad));
@@ -4353,26 +4367,31 @@ async function main() {
       await new Promise((r) => sWss.on('listening', r));
       const hostile = { SB_WS_URL: 'ws://127.0.0.1:' + sPort + '/', SB_WS_PORT_HOSTILE: '1', GREENROOM_EXIT_ON_SB_CLOSE: '1', GREENROOM_GUARD_PORT: '1', DISCORD_BRIDGE_CONFIG: 'Z:/nowhere/config.json', DISCORD_BRIDGE_TOKENS: 'Z:/nowhere/tokens.json' };
       const saved = {}; for (const k of Object.keys(hostile)) { saved[k] = process.env[k]; process.env[k] = hostile[k]; }
-      let envMock, envBridge, envOut = null;
+      let envMock, envBridge, seed, envOut, savedState;
+      const uniqueRoom = 'isolation-' + process.pid + '-' + Date.now();
       try {
         envMock = await startMockWith({});
         envBridge = await startChild('mock-discord-bridge.mjs', '[mock-bridge] up', { SB_WS_URL: envMock.url, SB_WS_PORT: String(envMock.wsPort) });
-        const bk = resolve(__dirname, '.verify-backup-env.json');
-        const seed = await rawClient(envMock.url);
-        seed.doAction('VDO Push', { payload: JSON.stringify(VDO_PAYLOAD) });
-        await new Promise((r) => setTimeout(r, 400));
-        // runNode with NO explicit SB_WS_URL: the harness default is its own mock, whatever the shell exported
+        const bk = resolve(NO_INSTALL, '.verify-backup-env.json');
+        seed = await rawClient(envMock.url);
+        seed.doAction('VDO Push', { payload: JSON.stringify({ ...VDO_PAYLOAD, room: uniqueRoom }) });
+        await seed.events.next(4000, byType('vdoninja:update'), 'unique environment probe');
+        // The explicit port selects this second mock. The hostile shell URL
+        // would override that port if runNode inherited it.
         envOut = await runNode(['backup.mjs', 'save', bk], { SB_WS_PORT: String(envMock.wsPort) });
-        seed.close();
-        await rm(bk, { force: true });
+        if (envOut.code === 0 && existsSync(bk)) savedState = JSON.parse(await readFile(bk, 'utf8'));
       } finally {
         for (const k of Object.keys(hostile)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+        seed?.close();
         if (envBridge) envBridge.kill();
         if (envMock) envMock.child.kill();
         await new Promise((r) => sWss.close(r));
       }
       check('with SB_WS_URL, GREENROOM_* and DISCORD_BRIDGE_* exported to a listener that must never be spoken to, the mock bridge, backup.mjs and the mocks the harness starts send it nothing and never connect',
-        frames.length === 0 && connections.length === 0 && !!envOut, JSON.stringify({ frames, connections: connections.length, backup: envOut && envOut.out.slice(0, 160) }));
+        frames.length === 0 && connections.length === 0, JSON.stringify({ frames: frames.length, connections: connections.length }));
+      check('C8: the backup CLI saved the unique configuration from the intended mock',
+        envOut?.code === 0 && savedState?.kind === 'greenroom-vdo-backup' && savedState.instance === 'greenroom-mock' &&
+        savedState.vdoninja?.room === uniqueRoom, JSON.stringify({ exit: envOut?.code, gotFixture: savedState?.vdoninja?.room === uniqueRoom }));
     }
 
     // ── 12. the backup CLI: it restores only a checked snapshot, to the Streamer.bot you meant (GRN-70 and friends) ──
@@ -4380,7 +4399,7 @@ async function main() {
     {
       const bdir = await mkdtemp(resolve(tmpdir(), 'greenroom-bk12-'));
       scratchDirs.push(bdir);
-      const rootBefore = (await readdir(__dirname)).sort().join('|'); // the repo root must not gain a file from these runs
+      const rootBefore = await rootInventory(__dirname); // the repo root must not gain a file from these runs
       const goodEnv = (m, extra = {}) => ({ SB_WS_URL: m.url, GREENROOM_BACKUP_DIR: bdir, INIT_CWD: bdir, ...extra });
       const bk = (m, args, extra = {}) => runNode(['backup.mjs', ...args], goodEnv(m, extra));
       const seedState = { ...VDO_PAYLOAD, room: 'liveroom' };
@@ -4539,10 +4558,20 @@ async function main() {
           await writeFile(out1, 'precious');
           const s1 = await bk(m, ['save', out1]);
           check('save refuses to overwrite an existing file without --force, and leaves it alone', s1.code !== 0 && (await readFile(out1, 'utf8')) === 'precious', s1.out.trim().slice(0, 200));
+          // Inject a rename failure only in this child. A direct write would
+          // replace the old file and report success instead of failing safely.
+          const fault = "import fs from 'node:fs/promises';import { syncBuiltinESMExports } from 'node:module';" +
+            "fs.rename = async () => { throw Error('test rename denied'); };syncBuiltinESMExports();";
+          const refused = await runNode(['--import', 'data:text/javascript,' + encodeURIComponent(fault),
+            'backup.mjs', 'save', out1, '--force'], goodEnv(m));
+          const untouched = (await readFile(out1, 'utf8')) === 'precious';
+          check('C14: failed replacement keeps the original snapshot and cleans up its temporary file',
+            refused.code !== 0 && /test rename denied/.test(refused.out) && untouched &&
+            !(await readdir(bdir)).some((n) => n.startsWith('keep.json.tmp-')), JSON.stringify({ code: refused.code, untouched }));
           const s2 = await bk(m, ['save', out1, '--force']);
           const left = (await readdir(bdir)).filter((n) => /\.tmp-/.test(n));
-          check('--force overwrites; no .tmp- file is left behind, backup.mjs writes through a temp file and a rename, and the output warns that it holds the room password',
-            s2.code === 0 && /rename\(tmp, out\)/.test(await readFile(resolve(__dirname, 'backup.mjs'), 'utf8')) && /"kind": "greenroom-vdo-backup"/.test(await readFile(out1, 'utf8')) && left.length === 0 && /password/i.test(s2.out), JSON.stringify({ code: s2.code, left, out: s2.out.slice(0, 300) }));
+          check('--force saves the expected room, removes temporary files and warns about the password',
+            s2.code === 0 && JSON.parse(await readFile(out1, 'utf8')).vdoninja?.room === 'testroom' && left.length === 0 && /password/i.test(s2.out), JSON.stringify({ code: s2.code, left, out: s2.out.slice(0, 300) }));
           const cwdDir = await mkdtemp(resolve(tmpdir(), 'greenroom-bk12cwd-'));
           await writeFile(resolve(cwdDir, 'rel.json'), JSON.stringify(snapshot()));
           const rel = await bk(m, ['restore', './rel.json', '--yes'], { INIT_CWD: cwdDir });
@@ -4555,7 +4584,7 @@ async function main() {
           check('…the snapshot-folder lookup works from anywhere, and list prints <folder>/<name> (backups/<name> by default)', bare.code === 0 && lst.out.includes(basename(bdir) + '/keep.json'), JSON.stringify({ bare: bare.code, list: lst.out.slice(0, 200) }));
         } finally { m.child.kill(); }
       }
-      const rootAfter = (await readdir(__dirname)).sort().join('|');
+      const rootAfter = await rootInventory(__dirname);
       check('none of these runs wrote a file into the repository root (a relative name goes to the scratch folder)', rootAfter === rootBefore, rootBefore === rootAfter ? '' : 'root changed: ' + rootAfter);
       await rm(bdir, { recursive: true, force: true });
     }
@@ -4564,22 +4593,15 @@ async function main() {
     probe.close();
     producer.close();
   } catch (err) {
-    failed++;
-    console.log('\n  ERROR ' + ((err && err.stack) || err));
+    report.error(err);
   } finally {
     if (sidecar) sidecar.kill();
     if (bridge) { try { bridge.kill(); } catch {} }
     if (mock) mock.kill();
-    await rm(resolve(__dirname, '.verify-bridge-config.json'), { force: true });
-    await rm(resolve(__dirname, '.verify-bridge-tokens.json'), { force: true });
-    await rm(resolve(__dirname, '.verify-backup.json'), { force: true });
-    await rm(resolve(__dirname, '.verify-backup-object.json'), { force: true });
-    await rm(resolve(__dirname, '.verify-backup-oor.json'), { force: true });
     for (const d of scratchDirs) await rm(d, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 }); // (a hidden child may still hold a folder for a moment)
   }
 
-  console.log(`\n${failed === 0 ? 'ALL GREEN' : 'FAILURES'}: ${passed} passed, ${failed} failed`);
-  process.exit(failed === 0 ? 0 : 1);
+  process.exit(report.finish());
 }
 
-main();
+main().catch((err) => { report.error(err); process.exit(report.finish()); });

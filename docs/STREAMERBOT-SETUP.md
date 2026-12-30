@@ -567,7 +567,7 @@ checks the name before authentication. It waits for a successful subscription
 before accepting commands, publishing state or starting Discord. This catches
 accidental cross-connections. A name check alone cannot authenticate a server.
 
-1. `cd sidecar && npm ci` (Node **≥ 22.12**; the only place the discord.js
+1. `npm --prefix sidecar ci` (Node **≥ 22.12**; the only place the discord.js
    stack exists). If you start the bridge with the `Discord Bridge Start` action,
    **restart Streamer.bot after installing Node**: it reads its PATH only when it
    starts (the action also looks in the registry, Program Files and the saved
