@@ -1,10 +1,10 @@
 # Greenroom remediation plan
 
-Reviewed **29 December 2026** against [main at e907114](https://github.com/FlashGalatine/greenroom-guests/commit/e907114f15979802a5271b6a5d418dfe53301c0d). This plan covers Greenroom, both Streamer.bot installations and NFC StreamKit’s Interview scenes. Sprints 22–30 are proposed. This review changes no runtime code or settings.
+Reviewed **29 December 2026** against [main at e907114](https://github.com/FlashGalatine/greenroom-guests/commit/e907114f15979802a5271b6a5d418dfe53301c0d). This plan covers Greenroom, both Streamer.bot installations and NFC StreamKit’s Interview scenes. The original review proposed Sprints 22–30. Checked items record subsequent verification in isolated copies. See Sprint 30 for deployment status.
 
 **Keep Galatine’s voice bridge disabled.** Its voice action currently runs the wheel replay code. See [Sprint 30](#sprint-30--verify-each-profile-off-air) for the reproduction and acceptance test.
 
-**Start with Sprint 22.** Patch the two dependency trees, then protect the dock and director before switching profiles with Greenroom open. Until those changes ship, close both control pages, unload the guest sources and stop any optional bridge before handing the endpoint to another bot. Confirm the target and saved state before reopening. Keep a separate recovery copy for each profile.
+**Before switching profiles with Greenroom open**, patch both dependency trees and protect the dock and director. Until those changes ship, close both control pages, unload the guest sources and stop any optional bridge before handing the endpoint to another bot. Confirm the target and saved state before reopening. Keep a separate recovery copy for each profile.
 
 The December review adds **20 findings** to the register. Nine are high, eight medium and three low. High priority covers potential loss or transfer of saved data, showing the wrong guest, an incompatible deployment and a high-severity dependency advisory. The other findings include test gaps and one performance measurement. Each ID has one owning sprint below.
 
@@ -84,11 +84,13 @@ Keep the root and sidecar changes together. Record the exact resolved versions a
 
 [`package-lock.json`](../package-lock.json) and [`sidecar/package-lock.json`](../sidecar/package-lock.json)
 
-The backup CLI resolves `ws` 8.21.0 and the bridge resolves 8.22.2. Each clean install reports the same [high-severity advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr). Both installations contain these versions.
+At review time the backup CLI resolved `ws` 8.21.0 and the bridge resolved 8.22.2. Each clean install reported the same [high-severity advisory](https://github.com/advisories/GHSA-37g9-w4hg-h9qr). Both installations contain these versions.
 
-Refresh both locks to a patched release. The isolated trial selected 8.23.4 in each lockfile.
+Both manifests now require `^8.23.4`. Each lockfile resolves `8.23.4`. Follow the [upgrade note](../CHANGELOG.md#unreleased) for both installs. This change leaves the two running installations untouched.
 
-- [ ] Rebuild development and production installs, check both dependency trees and run full and production npm audits in each. Exercise reconnect, bridge shutdown and backup with the new locks.
+- [x] Rebuild development and production installs, check both dependency trees and run full and production npm audits in each. Exercise reconnect, bridge shutdown and backup with the new locks.
+
+Verified 30 December 2026 in clean copies. Both development and production-only trees in each folder resolved `ws` 8.23.4. All four npm audits reported zero vulnerabilities. The suites passed 48 C# checks with the actual serializer, 619 Node checks and 581 browser checks. The production-only smoke test used a tokenless mock. The recovery and bridge identity findings remain open in Sprints 25 and 26.
 
 ### Sprint 23 · Protect the dock and the director
 
