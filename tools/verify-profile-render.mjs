@@ -31,13 +31,13 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
     await p.keyboard.press('Tab');
   };
 
-  async function withProfile(run, { min = false, pin = 'Bot A', initial = update(baseConfig()), defer = false, password = false } = {}) {
+  async function withProfile(run, { min = false, pin = 'Bot A', initial = update(baseConfig()), defer = false, password = false, drop = false, fixed = false } = {}) {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(server, 'listening');
-    const page = await newPage(browser, { width: 1100, height: 920 }, true);
+    const page = await newPage(browser, { width: 1100, height: 920 }, fixed ? base + '/mock/vdo-director.html?fixed=1' : true);
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    const peer = { name: 'Bot A', reply: initial, defer, refuse: false };
+    const peer = { name: 'Bot A', reply: initial, defer, drop, refuse: false };
     const connections = [];
     server.on('connection', (ws) => {
       const requests = [];
@@ -50,7 +50,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
         if (r.request === 'Subscribe' && peer.refuse) { send(ws, { id: r.id, status: 'error' }); return; }
         send(ws, { id: r.id, status: 'ok' });
         if (r.action?.name === 'VDO Sync' && peer.reply) emit(ws, peer.reply);
-        if (r.action?.name === 'VDO Push') emit(ws, { type: 'vdoninja:update', vdoninjaJson: r.args.payload });
+        if (!peer.drop && r.action?.name === 'VDO Push') emit(ws, { type: 'vdoninja:update', vdoninjaJson: r.args.payload });
       });
     });
     const open = async (name = pin) => {
@@ -102,6 +102,73 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
       saved.length === 1 && saved[0].room === 'sampleA' && saved[0].roleReconnectSeconds === 36 &&
       saved[0].directory[0]?.discordUserId === '901' && /SB: connected/.test(await status(p)));
   });
+
+  // The first response on a new socket can be the confirmed state from
+  // before an interrupted write. Only the next real roster may repair it.
+  for (const persisted of [false, true]) {
+    const seed = baseConfig({ enabled: true, alwaysOnDirector: 'director-min' });
+    await withProfile(async (p, peer, sockets) => {
+      const pushed = await until(() => pushes(sockets[0].requests).length, 13000);
+      const first = pushes(sockets[0].requests)[0];
+      if (!pushed || first.slots[0].streamID !== 'aaa111') throw Error('Missing first director push');
+      Object.assign(peer, { reply: null, drop: false });
+      sockets[0].ws.close();
+      if (!await until(() => sockets[1] && action(sockets[1].requests, 'VDO Sync').length)) throw Error('Director did not reconnect');
+      const next = sockets[1];
+      emit(next.ws, update({ ...seed, rev: 100 }));
+      emit(next.ws, update({ ...seed, writer: 'a' }));
+      await sleep(180);
+      const waited = await frame(p) === 'about:blank' && !pushes(next.requests).length;
+      emit(next.ws, update(persisted ? first : seed));
+      const running = await until(async () => (await frame(p)).includes('sampleA'));
+      if (!persisted && running) await until(() => pushes(next.requests).length, 12000);
+      await sleep(2900);
+      const out = pushes(next.requests);
+      check('GRN-239: director reconnect after ' + (persisted ? 'a missing echo' : 'a lost push'),
+        waited && running && out.length === (persisted ? 0 : 1) &&
+        (persisted || (out[0].rev > first.rev && out[0].slots[0].streamID === 'aaa111')));
+    }, { min: true, initial: update(seed), drop: true, fixed: true });
+  }
+
+  for (const writer of ['other', 'backup']) {
+    await withProfile(async (p, peer, sockets) => {
+      await until(async () => await room(p) === 'sampleA');
+      Object.assign(peer, { defer: true, reply: update(baseConfig({ writer, rev: 399, room: 'otherRoom',
+        directory: [{ vdoLabel: 'BRAVO', displayName: 'NewGuest' }] })) });
+      sockets[0].ws.close();
+      await until(async () => /offline/i.test(await status(p)));
+      await editWindow(p);
+      if (!await until(() => sockets[1])) throw Error('No dock reconnect');
+      hello(sockets[1].ws, peer.name);
+      const changed = await until(async () => await room(p) === 'otherRoom', 1800);
+      const review = p.locator('#showHeldRoom');
+      const hidden = await p.locator('#heldEdit').inputValue() === '';
+      if (await review.isVisible()) await review.click();
+      check('GRN-238: an offline timer edit cannot undo a newer save by ' + writer,
+        changed && hidden && !pushes(sockets[1].requests).length && (await names(p)).includes('NewGuest') &&
+        (await p.locator('#heldEdit').inputValue()).includes('"roleReconnectSeconds": 36'));
+    });
+  }
+
+  await withProfile(async (p, peer, sockets) => {
+    await until(() => p.evaluate(() => !document.querySelector('main').inert));
+    peer.defer = true;
+    sockets[0].ws.close();
+    await until(async () => /offline/i.test(await status(p)));
+    await p.fill('#vdoRoom', 'offlineRoom');
+    await p.check('#vdoEnabled');
+    await p.click('#btnVdoSave');
+    if (!await until(() => sockets[1])) throw Error('No dock reconnect after empty');
+    hello(sockets[1].ws, peer.name);
+    await until(() => action(sockets[1].requests, 'VDO Sync').length);
+    emit(sockets[1].ws, empty);
+    await sleep(600);
+    if (await p.locator('#showHeldRoom').isVisible()) await p.click('#showHeldRoom');
+    const held = await p.locator('#heldEdit').inputValue();
+    check('GRN-238: consecutive empty syncs hold an offline room once without restarting the director',
+      (held.match(/offlineRoom/g) || []).length === 1 && await room(p) === '' &&
+      await frame(p) === 'about:blank' && !pushes(sockets[1].requests).length);
+  }, { initial: empty, fixed: true });
 
   for (const min of [false, true]) {
     const title = min ? 'minimal director' : 'dock';

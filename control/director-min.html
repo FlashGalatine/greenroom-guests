@@ -571,13 +571,13 @@
       if (!v || (!Array.isArray(v.slots) && !Array.isArray(v.directory) && typeof v.room !== 'string')) return;
       // Its rev and writer say what it is (control/vdo-rev.js): this page's own push coming back (never adopted; matched by rev, not by
       // the text), something older than a state this page already holds (dropped), or a newer or legacy write to adopt.
-      const cls = revs.receive(v);
-      if (cls.kind === 'echo') { markSynced(); syncDirectorFrame(); showSteady(); return; }
+      const cls = synced && !profile.fresh ? revs.resume(v) : revs.receive(v);
+      if (cls.kind === 'echo' && !cls.lost) { markSynced(); syncDirectorFrame(); showSteady(); return; }
       if (cls.kind === 'stale') return;
       const firstSync = !synced;
       // Something this page could not send (Streamer.bot was down), or a push that may have been lost with the socket: it has no
       // flush of its own, so after adopting the replay it takes the held IDs as its baseline and its next polls re-push what differs.
-      const hadUnsent = synced && (unsent || revs.inflight.length > 0);
+      const hadUnsent = synced && (unsent || cls.lost || revs.inflight.length > 0);
       const autosBefore = cfg.directory.filter((e) => e.auto).length, ignoredBefore = cfg.directoryIgnored;
       const seatsBefore = cfg.roleSlots;
       if (!adoptCfg(v)) return; // not config-shaped: drop it

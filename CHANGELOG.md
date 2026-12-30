@@ -28,6 +28,9 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
   follows its guest across row reordering. When a match is ambiguous, the
   dock holds the text for manual review. Older drafts can be viewed and
   copied without importing them into the active room.
+- After reconnect the director can recover a lost camera update. If the
+  saved room changed or was cleared, the dock keeps pending settings for
+  review instead of automatically writing the old room back.
 - The control pages retry refused subscriptions. A failed director worker
   falls back to a timer. The dock reports pending settings separately
   while it waits for the voice bridge.
