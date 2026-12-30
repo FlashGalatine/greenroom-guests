@@ -20,9 +20,8 @@ Streamer.bot is the entire bus — there is no other server.
 // VDO Sync, a visible status (control pill, director-min status, the overlay's offline
 // class and a console warning). A reply with no `status` field is not read as a refusal.
 // On connect Streamer.bot also sends { "request": "Hello", "info": {…}, "authentication": { "salt": …, "challenge": … } }
-// (the authentication object only when Authentication is on). Every Greenroom client (the overlay shim, control.html,
-// director-min.html, the Discord bridge and backup.mjs) waits about a second for the Hello. If it carries an authentication
-// block and the client has a password, the client sends
+// The authentication object appears when Authentication is on. The control pages check their expected name first.
+// When a client has a password and receives a challenge, it sends
 //   { "request": "Authenticate", "id": …, "authentication": base64(sha256(base64(sha256(password + salt)) + challenge)) }
 // and subscribes (and syncs) only after the ack says status "ok"; it does this again on every reconnect, and a refused password is a
 // visible failure ("SB password refused …"), not a silent retry. With no authentication block, or with no password to give, it
@@ -48,6 +47,32 @@ Streamer.bot is the entire bus — there is no other server.
 // blank or stale overlay), so always click Compile and confirm it succeeds.
 { "request": "DoAction", "id": "2", "action": { "name": "VDO Push" }, "args": { "payload": "{...}" } }
 ```
+
+### Control page sessions
+
+The dock and minimal director share [one connection handler](../control/sb-socket.js).
+Each socket must establish its own session. A configured `instance` must
+match the case-sensitive `Hello.info.name` on every connection, before
+any credential response. Without a pin, the first accepted name belongs to
+this page until reload. The passwordless one-second legacy fallback is
+available only when no name has been configured or learned. A named page or
+a page with a password waits up to five seconds for Hello, then reconnects.
+A password refusal delays that retry for 30 seconds. A later connection
+starts with its own password status.
+
+The controls wait for subscription approval. A subscribed event or the
+400 ms legacy timeout can also start sync. An explicit refusal closes the
+connection, cancels retries on it and requires an affirmative acknowledgement
+on the next connection. A new socket cannot inherit the old socket's sync,
+authentication, action receipts or pending timers. The retry interval grows
+from one to four seconds for ordinary failures.
+
+Only usable VDO state or `vdo:sync:empty` releases the initial write guard
+on a pinned page. The compatibility prompt to replace a missing config
+is limited to unpinned, subscribed docks. Explicit empty closes the old
+director and resets revision tracking. Silence keeps the guard in place.
+Profile-scoped browser keys include the endpoint and instance name. The
+dock never imports old unassigned drafts automatically.
 
 ## Event envelope (what subscribed clients receive)
 
@@ -155,8 +180,10 @@ NOT replay after an SB restart; the sidecar re-pushes on reconnect.
   the larger of the clock (`Date.now()`), one more than the highest rev the page
   has received (its own echoes included) and one more than its own last rev; a
   push that could not be sent takes none. `writer` is random per page load and
-  only breaks ties. A page that reads a `schemaVersion` higher than its own shows
-  "reload this page" and pushes nothing. Version 3 reads version 2 and older
+  only breaks ties. Current controls that read a higher `schemaVersion`
+  show "reload this page" and stop writing. Earlier builds such as 1.0.13
+  lack that check. Close them before upgrading. Their legacy writes can
+  remove the director designation and pins. Version 3 reads version 2 and older
   payloads with no roles. Streamer.bot stores and replays the fields as part of
   the text: the actions neither read nor change them. **What a page does with an
   incoming `vdo.state`:** its **own** push (or an older one of its own) coming
@@ -174,19 +201,15 @@ NOT replay after an SB restart; the sidecar re-pushes on reconnect.
   two pushes sent in the same moment the later one Streamer.bot runs wins in the
   store even if its rev is lower, so an edit made just as a guest joins or a
   voice user appears may need redoing.
-- **An edit made while Streamer.bot is unreachable** is kept. The dock says "SB
-  offline, changes will be sent on reconnect"; when the connection is back and the
-  replay of the saved state arrives (whatever it is, the dock's own last push
-  included), the dock pushes its own state with a fresh rev instead of adopting
-  the replay, unless the replay was saved by a newer Greenroom (`schemaVersion`
-  above its own) or shows a write that Streamer.bot ran after the push that may
-  have been lost. An edit that could not be sent before the first sync is dropped
-  with the form when the saved config arrives. `director-min.html` has no flush of
-  its own: having had something it could not send, it adopts the replay, takes
-  the stream IDs the replay holds as its baseline, and re-pushes a difference in
-  them once it has held for two polls (an entry it auto-added meanwhile is added
-  again). A push whose echo does not come back within about five seconds is
-  reported ("not confirmed by Streamer.bot: is VDO Push compiled?").
+- **Edits during an outage.** After initial sync, the dock holds an unsent
+  edit in memory until a valid replay from the same profile. It retries the
+  edit with a fresh revision. It also retries an unconfirmed send if the
+  replay predates that push. A newer schema blocks the retry. An explicit
+  empty leaves pending work for manual review. Keep the dock open. Typing
+  before first sync can be replaced by the arriving config.
+  `director-min.html` takes the replay as its baseline and checks the
+  roster again. After five seconds without an echo the dock warns that
+  the push is unconfirmed. A broadcast alone does not prove persistence.
 - **`alwaysOnDirector` (optional, `"director-min"` or absent).** The dock's
   "director-min.html is my always-on director" box. Ticked, director-min is the
   **designated director**: the dock sends only the operator's own edits (no
@@ -542,7 +565,5 @@ what breaks a client that was not updated. The bridge's only password store is
 `sidecar/discord-tokens.json` (`sbPassword`); the password is in no line Greenroom
 prints or logs, no bus message and no payload (the OBS log is the exception to watch:
 an uncaught error in a page's inline script would show the page's address there,
-`?sbpass` included; see the handshake notes above), and a Hello that arrives
-later than about a second after the connection is not waited for. The Authenticate itself is answered within five
-seconds or the client reports it and retries; a refused password is retried only
-every 30 seconds by a page (it cannot become right without a new address).
+`?sbpass` included). See [control page sessions](#control-page-sessions)
+for greeting and retry rules.

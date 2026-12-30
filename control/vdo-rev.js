@@ -98,6 +98,8 @@
 
     return {
       writer,
+      // A confirmed empty store starts a new comparison interval.
+      reset() { highest = lastSent = 0; highestWriter = ''; inflight = []; },
       get highest() { return highest; },
       get highestWriter() { return highestWriter; },
       get lastSent() { return lastSent; },

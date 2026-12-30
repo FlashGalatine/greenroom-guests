@@ -98,23 +98,27 @@ Use the same expected-instance check for both pages. In a multi-profile setup a 
 
 #### GRN-238 · Keep dock edits with their profile · High
 
-[`control/control.html`](../control/control.html#L996-L1044) (also lines 1183 and 1630) and [`control/role-session.js`](../control/role-session.js#L32-L43)
+[Original dock](https://github.com/FlashGalatine/greenroom-guests/blob/e907114f15979802a5271b6a5d418dfe53301c0d/control/control.html#L996-L1044) (also lines 1183 and 1630) and [broadcast ownership](../control/role-session.js#L32-L43)
 
 During a reconnect, an unsent edit from bot A sent A’s room and directory to bot B, even after B supplied a newer revision. A separate test displayed A’s unfinished draft on B without sending it. Drafts use one browser key and role ownership uses the socket URL.
 
 Check the configured instance on each connection before subscribing or sending. Separate pending edits, drafts, overrides and revision state by verified profile. Keep unmatched older drafts available for manual recovery.
 
-- [ ] Change a reconnect timer while offline. Verify B receives no actions or data from A. Returning to A must require fresh sync and deliver the intended edit once.
+- [x] Change a reconnect timer while offline. Verify B receives no actions or data from A. Returning to A must require fresh sync and deliver the intended edit once.
 
 #### GRN-239 · Suspend the director until a fresh sync · High
 
-[`control/director-min.html`](../control/director-min.html#L645-L724) and the director lifecycle in [`control/control.html`](../control/control.html)
+[Original director](https://github.com/FlashGalatine/greenroom-guests/blob/e907114f15979802a5271b6a5d418dfe53301c0d/control/director-min.html#L645-L724) and the director lifecycle in [`control/control.html`](../control/control.html)
 
 With a new peer and an empty, silent or lower-revision replay, the designated director kept the old room. A subsequent synthetic roster update pushed A’s state to B without an operator edit.
 
 Stop sending updates on disconnect. Ignore callbacks and pending work from earlier connections. Cancel old timers. Release the frame on a mismatch. Only the verified owner may start after a usable sync. Treat explicit empty separately from silence.
 
-- [ ] Repeat all three replies, a newer reply and a legacy numbered reply. Verify the wrong instance receives no actions and the old camera frame closes. Recovery on the intended instance must leave one director.
+- [x] Repeat all three replies, a newer reply and a legacy numbered reply. Verify the wrong instance receives no actions and the old camera frame closes. Recovery on the intended instance must leave one director.
+
+**Verified 30 December 2026** in [the profile regression suite](../tools/verify-profile-render.mjs). The controls use an exact `instance` match against `Hello.info.name` on each socket. The dock delivered the offline change once on return to A. B received no subscription, credential reply or action. A cleared store kept the director idle. The same-profile legacy replay recovered without a reload. [Setup and manual draft recovery](STREAMERBOT-SETUP.md#using-the-same-address-for-more-than-one-bot) cover the single-bot option.
+
+C22 and C30 passed with empty replies, cross-profile reloads, reversed case twins and identical labels with distinct IDs. Ambiguous edits remain available for manual review. C23 still belongs to Sprint 27. The guest displays and StreamKit bus need Sprint 24 before any rollout.
 
 ### Sprint 24 · Keep guest video and nameplates in sync
 
@@ -321,8 +325,8 @@ Keep the earlier review numbers separate from the GRN inventory. These results a
 | Earlier item | December evidence | Required follow-up |
 | --- | --- | --- |
 | C13 | [The backup schema](../backup.mjs#L56) now comes from the shared revision module. | Keep regression coverage for newer snapshots. Close the duplicate-constant issue. |
-| C30 and the duplicate-key PR #9 comments | **High.** With an edit focused, reversing two case-only or identical labels sent the changed name to the other guest despite distinct Discord IDs. The ordinary-label control passed. | Sprint 23 must preserve unambiguous identity across reorder. If a row cannot be identified safely, retain the typed text and ask the operator to resolve it before sending. Verify the outgoing guest ID and display name. |
-| C22 and C23 | **Medium.** A typed draft survived a normal reload, appeared on another populated profile and disappeared on an empty replay. A duplicate-key draft also disappeared beside a curated entry after reload. | In Sprint 23, scope draft storage to the confirmed peer and keep unfinished work through an empty sync. In Sprint 27, cover duplicate keys and offer a choice before absorbing or discarding conflicting fields. |
+| C30 and the duplicate-key PR #9 comments | **High.** With an edit focused, reversing two case-only or identical labels sent the changed name to the other guest despite distinct Discord IDs. The ordinary-label control passed. | Verified in Sprint 23. Reordered edits kept the guest ID and display name together. Ambiguous edits produced no write. |
+| C22 and C23 | **Medium.** A typed draft survived a normal reload, appeared on another populated profile and disappeared on an empty replay. A duplicate-key draft also disappeared beside a curated entry after reload. | Sprint 23 verified per-profile draft storage and recovery after an empty sync. In Sprint 27, cover duplicate keys and offer a choice before absorbing or discarding conflicting fields. |
 | C4, C8, C17 | The C# harness exercised 26,042 inputs. The older changelog says 26,036. [One nudge assertion](../verify.mjs#L784) passes a literal true. [The environment test](../verify.mjs#L4267-L4284) checks a forbidden destination and a truthy process result. | In Sprint 28, check both quiet and working frames. Assert a successful save of a unique fixture from the intended mock and no contact with the excluded endpoint. Correct the count. |
 | C68 | Replaying a caught suite exception twice through the [mutation runner](../tools/mutation/run.mjs#L130-L156) classified it as `KILLED` both times. | In Sprint 28, separate assertion failures, suite exceptions, startup failures, skips and timeouts. A repeated exception must never count as a confirmed kill. |
 

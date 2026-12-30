@@ -218,6 +218,43 @@ another port) accepts only a port number from 1 to 65535, and the host is always
 `127.0.0.1`. Anything else (text, `0`, `65536`, an `@`) is refused: the page shows
 "invalid ?sbport", does not connect, and does not fall back to 8080.
 
+## Using the same address for more than one bot
+
+Choose a distinct instance name for each Streamer.bot profile. On both the dock
+and the always-on director, set `instance` to the exact name reported in
+`Hello.info.name`. For instance, a profile named **Studio A** can use
+`control.html?instance=Studio%20A` and `director-min.html?instance=Studio%20A`.
+Append `&instance=Studio%20A` if the URL already contains a query. Use one
+nonempty name. Keep your existing password option where required. A name
+helps avoid a profile mix-up and provides no authentication.
+
+On every connection, the controls check the name before authentication,
+subscription or sync. They wait for usable saved state or an explicit empty
+reply before writing. A missing or different name keeps them read-only.
+Check the running bot and the URL if the warning persists. A pinned minimal
+director runs only when the saved setting designates it. The dock can still
+monitor the roster while the minimal director handles automatic updates.
+
+For a **single** installation, omitting `instance` keeps the original setup.
+The controls remember the first name until the page closes or reloads. A
+passwordless first connection with no greeting can use the anonymous legacy
+mode. Use a pin for shared addresses. Always shut down the old controls,
+optional bridge and display sources before switching profiles. Reload all
+components from a matching build.
+
+### Recovering edits
+
+- The dock stores unfinished directory rows separately for each endpoint and
+  profile in this browser. It reloads them even when Streamer.bot has no saved
+  room. Clearing browser storage removes this local copy.
+- **Review drafts from before profile matching** shows the unassigned rows
+  from older versions for manual recovery. Check the guest and the intended
+  bot before copying fields. Reviewing them leaves the old copy untouched.
+- If another writer changes a guest while you type, the dock follows a unique
+  Discord ID or exact label. When it cannot identify the row, review the held
+  text and reapply the edit to the right guest. Dismiss it only after copying
+  what you need. Copy held edits before closing or reloading the dock.
+
 ## 4. The control page + the director
 
 `http://127.0.0.1:7474/greenroom-control/control.html` — open as a browser tab
@@ -780,9 +817,12 @@ enforced", it has none.
   **Un-ignore removed (N)** shows how many guests are currently suppressed.
 - **"SB offline, changes will be sent on reconnect"** → Streamer.bot's WebSocket is
   unreachable and the page holds an edit (or a push that may not have arrived).
-  Nothing is lost: when the connection returns the dock sends its own state
-  instead of adopting the older saved one, and director-min re-pushes a
-  difference in stream IDs after two polls.
+  Keep the dock open. An edit made after initial sync can be sent when the
+  same instance supplies usable state. A changed profile, empty store or
+  newer schema blocks automatic replacement. Review held text before
+  reloading. An edit made before first sync can be replaced when the saved
+  room arrives. A pending voice setting waits for the bridge to report in.
+  See [recovering edits](#recovering-edits).
 - **"not confirmed by Streamer.bot: is VDO Push compiled?"** → a push was sent but
   never came back as a broadcast within about five seconds. Open the **VDO Push**
   action in Streamer.bot and compile it; the dock stays as you left it, but the
