@@ -11,6 +11,12 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
 
 ## [Unreleased]
 
+- The backup tool and optional voice bridge now require `ws` 8.23.4 or
+  later in the 8.x series. Both lockfiles select 8.23.4. Stop the bridge
+  and run `npm ci --omit=dev` once in the project root and once in
+  `sidecar/` when upgrading. Keep disabled launchers disabled. This
+  dependency update alone requires no Streamer.bot action changes.
+
 - The Guest Directory now supports saved VDO roles, temporary broadcast
   overrides and optional fixed push IDs. Automatic role slots provide reusable
   camera and nameplate sources and a waiting list. The reconnect window is
