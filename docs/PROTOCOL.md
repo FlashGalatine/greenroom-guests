@@ -91,6 +91,10 @@ and [the display reader](../overlay/nameplate-shared.js).
 | `vdo:sync:empty` | Release the camera, clear names, socials and directory lookups, and reset the VDO revision. A subsequent valid state may begin at a lower revision. Voice is a separate feed. |
 | Wrong profile, failed authentication or rejected subscription | Reset both feeds and pending displays. Reconnect and request fresh state only from the intended profile. An explicit subscription denial requires a positive acknowledgement on retry. |
 
+A disabled room or an explicitly blank room name clears numbered webcams
+and their plates even when an old stream ID is still present. Legacy
+snapshots can omit those fields. Discord presence remains independent.
+
 A missing role can use only the configured Discord fallback. Reverting to
 a numbered webcam requires changing the source selector. Use the same
 selector for every separate plate drawn over that source.

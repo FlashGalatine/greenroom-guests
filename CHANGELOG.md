@@ -14,6 +14,8 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
 - Guest cameras, nameplates and the Discord roster now check the configured
   `instance` on reconnect. Update existing browser source URLs using the
   [profile setup](docs/STREAMERBOT-SETUP.md#using-the-same-address-for-more-than-one-bot).
+- Numbered cameras and their names clear when the director is disabled
+  or the room is cleared, even if an old stream ID remains in the update.
 - Empty sync replies clear the previous guest. A normal outage keeps the
   webcam and label together and clears Discord presence. Stale revisions,
   duplicate updates and malformed VDO frames leave the last good view alone.
