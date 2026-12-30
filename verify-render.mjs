@@ -38,6 +38,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { chromium } from 'playwright-core';
+import { verifyDisplayRender } from './tools/verify-display-render.mjs';
 import { verifyProfileRender } from './tools/verify-profile-render.mjs';
 import { verifyRoleRender } from './tools/verify-role-render.mjs';
 
@@ -186,7 +187,7 @@ async function main() {
     // RENDER_ONLY=conn runs just the connection scenarios (R10+), skipping R1-R9.
     const ONLY = process.env.RENDER_ONLY || '';
     // RENDER_ONLY=labels runs just the guest-label scenarios (R11, R12); RENDER_ONLY=roster just R13; RENDER_ONLY=gestures just R14; RENDER_ONLY=directory just R15; RENDER_ONLY=urls just R16; RENDER_ONLY=invite just R17; RENDER_ONLY=identity just R18; RENDER_ONLY=revision just R19.
-    const suites = ['conn', 'labels', 'roster', 'gestures', 'directory', 'urls', 'invite', 'identity', 'revision', 'liveness', 'discordctl', 'sbauth', 'schedule', 'roles', 'profiles'];
+    const suites = ['conn', 'labels', 'roster', 'gestures', 'directory', 'urls', 'invite', 'identity', 'revision', 'liveness', 'discordctl', 'sbauth', 'schedule', 'roles', 'profiles', 'display'];
     if (ONLY && !suites.includes(ONLY)) throw new Error(`RENDER_ONLY=${ONLY}: choose ${suites.join(', ')} (or leave it unset)`);
     // Free, OS-assigned ports: never a fixed one that another tool on the PC may hold.
     const freePort = () => new Promise((res, rej) => {
@@ -5537,6 +5538,9 @@ async function main() {
       }
     }
 
+    if (!ONLY || ONLY === 'display') {
+      await verifyDisplayRender({ browser, base: BASE, newPage, check, sleep });
+    }
     if (!ONLY || ONLY === 'profiles') {
       await verifyProfileRender({ browser, base: BASE, newPage, check, sleep });
     }

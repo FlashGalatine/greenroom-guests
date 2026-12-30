@@ -13,10 +13,12 @@
   // Throws as `new WebSocket` does (a bad address, say): the callers catch it.
   globalThis.sbOpenSocket = function sbOpenSocket(url) { return new WebSocket(url); };
 
+  // <sb-profile> Keep the transport behavior identical under the two
+  // independent Streamer.bot folder maps. See the parity test in verify.mjs.
   // A page belongs to one instance for its entire lifetime. A shared loopback
   // address is not an identity. An unconfigured single-bot page learns the
   // first name, or stays in anonymous legacy mode if there is no Hello.
-  globalThis.sbProfile = function sbProfile(params, url) {
+  function sbProfile(params, url) {
     const pins = params.getAll('instance');
     const pinned = pins.length !== 0;
     const invalid = pinned && (pins.length !== 1 || !pins[0].trim());
@@ -65,7 +67,7 @@
       function subscribe() {
         if (!live() || subId) return;
         subId = nextId();
-        sock.send(JSON.stringify({ request: 'Subscribe', id: subId, events: { general: ['Custom'], obs: ['StreamingStopped'] } }));
+        sock.send(JSON.stringify({ request: 'Subscribe', id: subId, events: hooks.stopped ? { general: ['Custom'], obs: ['StreamingStopped'] } : { general: ['Custom'] } }));
         // Some old servers do not acknowledge subscriptions. A refusal,
         // including one received after this timeout, always ends the session.
         fallback = requireAck
@@ -136,7 +138,7 @@
         // A notification delivered on this subscription can precede its ack.
         markHealthy();
         beginSync();
-        if (stopped) { hooks.stopped(); return; }
+        if (stopped) { hooks.stopped?.(); return; }
         let data = m.data;
         if (typeof data === 'string') { try { data = JSON.parse(data); } catch { return; } }
         if (data && typeof data === 'object' && data.type) hooks.data(data);
@@ -172,5 +174,7 @@
         return this.subscribed && (current.fresh || beforeSync) && current.send(name, args);
       },
     };
-  };
+  }
+  // </sb-profile>
+  globalThis.sbProfile = sbProfile;
 })();

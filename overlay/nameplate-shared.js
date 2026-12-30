@@ -262,19 +262,92 @@ window.GRNameplate = (function () {
     return { update, destroy: () => clearTimeout(timer) };
   }
 
+  // <vdo-order> Both served directories and the vendored reader use the
+  // same order. The parity test in verify.mjs guards this block.
+  function revisionOrder(rev, writer, highest, highestWriter) {
+    if (!rev) return 'legacy';
+    if (rev !== highest) return rev < highest ? 'stale' : 'newer';
+    if (writer === highestWriter) return 'same';
+    return writer < highestWriter ? 'stale' : 'newer';
+  }
+  // </vdo-order>
+
+  // Reject malformed snapshots before advancing the revision. Empty
+  // collections are valid. A missing state field is not a request to clear.
+  function validVdo(v) {
+    const record = (o) => o && typeof o === 'object' && !Array.isArray(o);
+    const strings = (row, keys) => keys.every((k) => !(k in row) || typeof row[k] === 'string');
+    if (!record(v)) return false;
+    const collections = ['slots', 'roleSlots', 'directory'];
+    if (!collections.some((key) => key in v)) return false;
+    for (const key of collections) if (key in v && !Array.isArray(v[key])) return false;
+    if (!strings(v, ['room', 'writer', 'viewFlags', 'password'])) return false;
+    if ('enabled' in v && typeof v.enabled !== 'boolean') return false;
+    if ('rev' in v && (!Number.isSafeInteger(v.rev) || v.rev < 0)) return false;
+
+    // A legacy slot list can have null placeholders between guests. An
+    // entirely null list supplies no valid row. An actual [] is valid.
+    const labels = ['label', 'streamID', 'mode'];
+    if (v.slots?.length && !v.slots.some(record)) return false;
+    for (const row of v.slots || []) {
+      if (row === null) continue;
+      if (!record(row) || !strings(row, labels)) return false;
+      if (typeof row.slot !== 'number' && typeof row.slot !== 'string') return false;
+      if (!/^[1-4]$/.test(String(row.slot))) return false;
+    }
+    for (const row of v.roleSlots || []) {
+      if (!record(row) || !strings(row, labels)) return false;
+      if (typeof row.role !== 'string' || !/^[a-z][a-z0-9-]{0,39}$/.test(row.role)) return false;
+      if (!Number.isInteger(row.seat) || row.seat < 1 || row.seat > 99) return false;
+    }
+    for (const row of v.directory || []) {
+      if (!record(row) || !strings(row, ['vdoLabel', 'displayName'])) return false;
+      if (!('socials' in row)) continue;
+      if (!Array.isArray(row.socials) || !row.socials.every((item) =>
+          record(item) && strings(item, ['platform', 'handle']))) return false;
+    }
+    return true;
+  }
+
+  // A stale, duplicate or invalid frame must not restart a camera or the
+  // plate's social rotation. A legacy or unstamped restore can replace the
+  // display, but cannot move the revision floor backwards. Only an explicit
+  // empty or a profile reset starts a new comparison interval.
+  function createVdoReader(paint) {
+    let highest = 0, highestWriter = '';
+    function update(v) {
+      if (!validVdo(v)) return false;
+      const rev = v.rev || 0, writer = v.writer || '';
+      const order = revisionOrder(rev, writer, highest, highestWriter);
+      if (order === 'same' || order === 'stale') return false;
+      if (order === 'newer') { highest = rev; highestWriter = writer; }
+      paint(v);
+      return true;
+    }
+    function reset() {
+      highest = 0;
+      highestWriter = '';
+      paint(null);
+    }
+    return { update, reset };
+  }
+
   // The guest and standalone plate receive the two snapshots in either order.
   function watchGuest(render) {
     let vdo = null, voice = null;
     const feed = createVoiceFeed((next) => { voice = next; render(vdo, voice); });
+    const reader = createVdoReader((next) => { vdo = next; render(vdo, voice); });
     window.addEventListener('svc:disconnect', () => feed.update(null));
+    window.addEventListener('svc:reset', () => { reader.reset(); feed.update(null); });
     window.addEventListener('svc:message', (e) => {
       const msg = e.detail;
       if (!msg) return;
       const hasVdo = msg.type === 'vdoninja:update' || (msg.type === 'sync' && msg.vdoninja !== undefined);
-      if (hasVdo) vdo = msg.vdoninja || null;
+      if (msg.type === 'vdo:sync:empty') reader.reset();
+      else if (hasVdo) reader.update(msg.vdoninja);
       if (msg.type === 'discord:voice:update' || (msg.type === 'sync' && msg.discordVoice !== undefined)) {
         feed.update(msg.discordVoice, msg.age);
-      } else if (hasVdo) render(vdo, voice);
+      }
     });
   }
 
@@ -447,7 +520,7 @@ window.GRNameplate = (function () {
     ICONS, icon, escapeHtml,
     sanitizeSocials, sanitizeDirectory,
     findByLabel, findByUserId, parseSlot, warnBadSlot, slotFor, resolvePlateEntry, canon, fold, hasGlyph,
-    voiceMember, createVoiceFeed, watchGuest,
+    voiceMember, createVoiceFeed, watchGuest, validVdo, createVdoReader,
     ACCENTS, accentTriplet,
     makeRotator, socialSlide,
     injectCss, buildPlate,

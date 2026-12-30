@@ -2767,13 +2767,14 @@
   updateSrcNote();
   // The Streamer.bot password this page was opened with goes into the OBS source addresses it builds, as ?sbport does: the source is a
   // Streamer.bot client too (decision 3: OBS keeps it in the scene collection). It goes into no other address.
-  const passSuffix = () => (SB_PASS ? '&sbpass=' + encodeURIComponent(SB_PASS) : '');
+  const sourceOptions = () => (P.has('instance') ? '&instance=' + encodeURIComponent(P.get('instance')) : '')
+    + (SB_PASS ? '&sbpass=' + encodeURIComponent(SB_PASS) : '');
   function sourceUrl(page, selector) {
     const sbport = sbPortParam(location.search);
     const query = typeof selector === 'object'
       ? 'role=' + encodeURIComponent(selector.role) + '&seat=' + selector.seat
       : 'slot=' + selector;
-    return overlayBaseUrl() + page + '?' + query + (sbport ? '&sbport=' + encodeURIComponent(sbport) : '') + passSuffix();
+    return overlayBaseUrl() + page + '?' + query + (sbport ? '&sbport=' + encodeURIComponent(sbport) : '') + sourceOptions();
   }
   function guestSourceUrl(slot) { return sourceUrl('vdoninja-guest.html', slot); }
   window.__sourceUrls = { guest: (n) => guestSourceUrl(n), nameplate: (n) => nameplateSourceUrl(n) }; // (the tests read the addresses the Copy buttons build)

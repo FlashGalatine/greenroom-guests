@@ -11,6 +11,13 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
 
 ## [Unreleased]
 
+- Guest cameras, nameplates and the Discord roster now check the configured
+  `instance` on reconnect. Update existing browser source URLs using the
+  [profile setup](docs/STREAMERBOT-SETUP.md#using-the-same-address-for-more-than-one-bot).
+- Empty sync replies clear the previous guest. A normal outage keeps the
+  webcam and label together and clears Discord presence. Stale revisions,
+  duplicate updates and malformed VDO frames leave the last good view alone.
+
 - The dock and always-on director now check `?instance=` on each
   connection and wait for fresh state before resuming automatic updates.
   Use the [profile setup](docs/STREAMERBOT-SETUP.md#using-the-same-address-for-more-than-one-bot)

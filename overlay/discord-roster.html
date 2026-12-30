@@ -28,7 +28,7 @@
     ?hidewhenabsent=0|1    hide everything when the streamer isn't in voice
     ?theme=plain           second look: no chips/scanlines/blink, thin speaking ring
     ?max=<n>               cap rendered members; the rest collapse into a "+N" chip
-    ?sbport=<n> ?sbdebug=1 transport knobs (overlay/panel-client-sb.js)
+    ?instance=<name> ?sbport=<n> ?sbpass=<password> ?sbdebug=1 transport knobs (overlay/panel-client-sb.js)
 
   Re-theming = overriding the CSS custom properties in :root below (Cadence-style;
   see docs/THEMING.md for the variable reference), EXCEPT --accent, --avatar-px and --streamer-px:
@@ -155,10 +155,10 @@
   let lastDiscord = null;
   let directory = []; // sanitized guest directory (rides vdoninja:update)
   let lastSig = '';
-  const nodes = new Map(); // uid -> { root, img, name, wantUrl }
+  const nodes = new Map(); // uid -> { root, img, name, wantUrl, retry }
 
   // Feed liveness (GRN-34): the bridge pushes at least every `hb` ms; three missed beats and the feed is stale, which counts as nobody
-  // there. A payload without `hb` (an older bridge, a single replayed push) is never stale. `age` (how old the push already was when it
+  // there. An older bridge without `hb` keeps its users until disconnect. A replay with `hb` expires too. `age` (the age when it
   // reached us) is used when a producer sends it. hb and age are not part of the roster's DOM signature.
   // Timing uses the page's monotonic clock, so a step of the system clock (a time sync) neither hides a live feed nor keeps a dead one on air.
   // hb counts only when it is a number, raised to a floor and lowered to a ceiling (a bus client or a unit slip can send anything); age only
@@ -221,13 +221,14 @@
     const img = document.createElement('img');
     img.className = 'avatar';
     img.alt = '';
-    const node = { root, img, name: null, wantUrl: '' };
+    const node = { root, img, name: null, wantUrl: '', retry: null };
     // A picture that fails to load shows the default avatar, and is tried again a minute later (not on every update, and not never).
     img.addEventListener('error', () => {
+      if (nodes.get(uid) !== node) return;
       const fb = defaultAvatar(uid);
       if (img.getAttribute('src') !== fb) img.src = fb;
-      // (the timer holds the id, not the member's nodes, so a member who has left is not kept alive for the minute)
-      setTimeout(() => { const n = nodes.get(uid); if (n) n.wantUrl = ''; }, 60000);
+      clearTimeout(node.retry);
+      node.retry = setTimeout(() => { node.wantUrl = ''; }, 60000);
     });
     const badges = document.createElement('div');
     badges.className = 'badges';
@@ -303,7 +304,12 @@
       fitDone = false;
       // a member who has left takes their nodes with them; one who is merely folded keeps theirs (and what they were asked for)
       const alive = new Set(all);
-      for (const uid of [...nodes.keys()]) if (!alive.has(uid)) nodes.delete(uid);
+      for (const [uid, node] of nodes) {
+        if (alive.has(uid)) continue;
+        clearTimeout(node.retry);
+        node.img.removeAttribute('src');
+        nodes.delete(uid);
+      }
     }
     let ids = all;
     let overflow = 0;
@@ -339,7 +345,11 @@
       const avatarUrl = typeof u.avatarUrl === 'string' && u.avatarUrl ? u.avatarUrl : defaultAvatar(uid);
       // Compared with what we asked for, not with the src (which a failed load replaced by the default avatar): a bad picture is not asked
       // for again on every update (the error handler clears wantUrl after a minute).
-      if (n.wantUrl !== avatarUrl) { n.wantUrl = avatarUrl; n.img.src = avatarUrl; }
+      if (n.wantUrl !== avatarUrl) {
+        clearTimeout(n.retry);
+        n.wantUrl = avatarUrl;
+        n.img.src = avatarUrl;
+      }
       // Directory override happens here (outside the membership sig) so a
       // directory edit restyles chips live without a rebuild.
       const label = shownName(uid, u);
@@ -421,6 +431,17 @@
     } finally { fitBusy = false; }
   }
 
+  const reader = GRNameplate.createVdoReader((v) => {
+    directory = GRNameplate.sanitizeDirectory(v && v.directory);
+    render();
+  });
+  function clearVoice() {
+    fed = false;
+    lastDiscord = null;
+    render();
+  }
+  window.addEventListener('svc:disconnect', clearVoice);
+  window.addEventListener('svc:reset', () => { reader.reset(); clearVoice(); });
   window.addEventListener('svc:message', (e) => {
     const msg = e.detail;
     if (!msg) return;
@@ -431,10 +452,11 @@
     } else if (msg.type === 'vdoninja:update') {
       // Stored and applied on every render — VDO Sync promises no order between
       // its two replays, so never assume arrival order.
-      directory = GRNameplate.sanitizeDirectory(msg.vdoninja && msg.vdoninja.directory);
-      render();
+      reader.update(msg.vdoninja);
+    } else if (msg.type === 'vdo:sync:empty') {
+      reader.reset();
     } else if (msg.type === 'sync') {
-      if (msg.vdoninja !== undefined) directory = GRNameplate.sanitizeDirectory(msg.vdoninja && msg.vdoninja.directory);
+      if (msg.vdoninja !== undefined) reader.update(msg.vdoninja);
       if (msg.discordVoice !== undefined) { lastDiscord = msg.discordVoice || null; noteFeed(msg); }
       render();
     }

@@ -74,6 +74,27 @@ director and resets revision tracking. Silence keeps the guard in place.
 Profile-scoped browser keys include the endpoint and instance name. The
 dock never imports old unassigned drafts automatically.
 
+### Display sessions
+
+The guest, standalone nameplate and Discord roster use the same profile
+check as the controls. The two folder maps each serve a copy of the
+connection logic. [Verification](../verify.mjs) compares the two copies
+and the revision comparator used by [the controls](../control/vdo-rev.js)
+and [the display reader](../overlay/nameplate-shared.js).
+
+| Input | Display behavior |
+| --- | --- |
+| Valid VDO object or escaped `vdoninjaJson` | Apply a newer revision. At the same revision, the lexically larger writer ID wins. Drop duplicates and stale frames before touching a camera or social timer. |
+| No revision, including an unstamped restore | Show the legacy state. Keep the highest accepted revision and writer for subsequent numbered updates. A stamped restore follows normal ordering. |
+| Invalid JSON or invalid snapshot shape | Retain the current view and revision. An escaped field takes precedence over its older object form. Null placeholders between valid numbered slots are supported. |
+| Ordinary socket loss | Drop Discord presence immediately. Keep the last webcam and its label together through reconnect. A replay on the same profile still has to pass revision checks. |
+| `vdo:sync:empty` | Release the camera, clear names, socials and directory lookups, and reset the VDO revision. A subsequent valid state may begin at a lower revision. Voice is a separate feed. |
+| Wrong profile, failed authentication or rejected subscription | Reset both feeds and pending displays. Reconnect and request fresh state only from the intended profile. An explicit subscription denial requires a positive acknowledgement on retry. |
+
+A missing role can use only the configured Discord fallback. Reverting to
+a numbered webcam requires changing the source selector. Use the same
+selector for every separate plate drawn over that source.
+
 ## Event envelope (what subscribed clients receive)
 
 ```jsonc
@@ -127,7 +148,8 @@ behind that no client has seen.
 
 `{"type":"vdo:sync:empty"}` tells a page that `VDO Sync` ran and nothing is saved yet
 (a fresh install), so it can stop waiting for a reply instead of guessing; the control
-pages read it as "synced, with no config adopted".
+pages close the previous director and keep automatic updates idle. The
+[display reader](#display-sessions) clears the previous guest.
 
 **Persistence flags are semantic.** `vdo.state` is persisted (`true`) — the dock
 config must survive SB restarts; a replayed config keeps the streamIDs it was saved
@@ -485,13 +507,13 @@ NOT replay after an SB restart; the sidecar re-pushes on reconnect.
   crash (then `rpc.error` says "Bridge crashed: …"). After three missed
   heartbeats the roster counts as empty and Discord guest pictures and
   nameplates disappear until a fresh voice update arrives. The overlays
-  take `hb` only as a number (raised to 1000 ms if smaller,
-  lowered to 60000 if larger; a payload without one is never stale), and an
-  optional `age` (ms, a number on the message beside `discordVoice`: how old the
-  push already was, held between 0 and three periods). Known limit: VDO Sync
-  replays the cached last push as a plain update, which a page cannot tell from
-  a live one, so a dead bridge's last state reappears for up to 15 s whenever a
-  page connects, until a producer stamps `age` on the replay. The control
+  accept numeric `hb` from 1000 to 60000 ms, clamping positive values
+  to that range. Without a heartbeat an older feed remains until the next
+  update or socket loss. A cached replay that includes `hb` expires after
+  three periods too. An optional numeric `age` beside `discordVoice`
+  shortens the remaining time by that many milliseconds. Today `VDO Sync`
+  supplies no age, so a dead bridge's last roster can reappear on reconnect
+  for three periods (15 seconds at the default). The control
   page's Discord pill follows the same rules: "bridge: feed stale" after three
   missed periods, "bridge stopped" on a `stopped` frame, and a note when
   `bridgeVersion` is older than the sidecar shipped with the page or absent.
