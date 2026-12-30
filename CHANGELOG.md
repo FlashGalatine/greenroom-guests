@@ -16,6 +16,9 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
   for deliberate transfers and older files. Both require a verified copy
   of the destination. `--force` only overwrites a local save file. Without
   it, saves protect files created while Streamer.bot is responding.
+- Restore and transfers reject malformed camera, role and directory fields
+  before writing. A guarded restore publishes the replacement only after
+  verifying storage. If the live notification fails, run VDO Sync once.
 - A CLI restore now checks for intervening edits and verifies the saved
   value inside Streamer.bot. An unconfirmed write exits 2. Keep the recovery
   file and inspect the destination before retrying. [Update readers and recompile the VDO actions](docs/STREAMERBOT-SETUP.md#verified-recovery)

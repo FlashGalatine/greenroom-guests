@@ -128,7 +128,7 @@ re-emit every `data` with a `.type` as a window `svc:message` CustomEvent.
 | `Discord Voice Push` | bridge sidecar | `payload` | broadcast `{"type":"discord:voice:update","discordVoiceJson":"<payload, escaped>"}`, **then** `SetGlobalVar("discord.state", payload, **false**)` |
 | `VDO Sync` | every page on connect | `reason` | read both globals (same persistence flags) → replay each non-empty one the same way, each replay in its own `try` (no order is promised). An empty `vdo.state` broadcasts `{"type":"vdo:sync:empty"}`; an empty `discord.state` is skipped |
 | `VDO Sync` | backup CLI | `backupReadId` | read the persisted VDO global and send [a correlated reply](#backup-reads-and-restores) |
-| `VDO Push` | backup CLI | `restoreId`, `expectedHash`, `restorePayload` | check, broadcast, store, read back and send a restore result |
+| `VDO Push` | backup CLI | `restoreId`, `expectedHash`, `restorePayload` | check, store, read back, broadcast and send a restore result |
 | `Discord Voice Command` | control page | `command`, `value` | broadcast `{"type":"discord:voice:command","command":…,"value":…}` |
 | `Discord Bridge Start` *(optional)* | SB startup trigger | — | `Process.Start` the sidecar hidden |
 
@@ -189,9 +189,11 @@ and replies. They provide no authentication.
    writer `backup`. It sends `restoreId`, `expectedHash` from the read and
    `restorePayload` as text. Omitting `payload` makes an older `VDO Push`
    refuse the request. Within the blocking queue, Push checks the current
-   digest before broadcasting. A mismatch returns `changed` without a write.
-   Otherwise it broadcasts `vdoninja:update` first, persists the payload
-   and reads `vdo.state` with `persisted=true` before the next queued edit.
+   digest before writing. A mismatch returns `changed` without a write.
+   Otherwise it persists the payload and reads `vdo.state` with
+   `persisted=true` before the next queued edit. Only an exact match is
+   broadcast as `vdoninja:update`, so a failed write cannot prompt the
+   director to publish a replacement.
 
 Push reports `vdo:backup:result` with `restoreId` and `result`. Only `stored`
 includes `stateHash`, after an exact read-back. The CLI checks the digest
@@ -203,9 +205,17 @@ without replaying the write. A lost reply can mean the write succeeded.
 Check the destination before retrying.
 
 The receipt verifies the persisted global during the action. It cannot
-guarantee a later restart or prevent subsequent edits. A storage failure
-after broadcast can temporarily leave the displays ahead of saved state.
+guarantee a later restart or prevent subsequent edits. If the live broadcast
+throws after verification, the receipt says `stored` with `notified: false`.
+Run VDO Sync and check the cameras. Do not repeat the restore.
 Dock import continues to use the normal edit path.
+
+Restore, migration and legacy import validate the input and prepared state
+against the field types used by guest sources. Numbered slots require a
+unique number from 1 to 4 (a single digit in quotes is accepted). Optional
+fields such as `enabled` and `password` may be omitted. If present, they must
+be a boolean and a string respectively. Correct malformed fields in a copy
+of the backup before retrying.
 
 ## `vdoninja` payload (control pages and CLI restores)
 
