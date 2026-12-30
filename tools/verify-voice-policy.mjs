@@ -26,7 +26,7 @@ export async function verifyVoicePolicy({ rig, DF, mockDiscord, check, until, na
         cfgText: JSON.stringify({ current: target('910'), favorites: [{ id: 'slow', name: 'Slow', ...target('920') }],
           settings: opts.days ? { schedule: { enabled: true, days: opts.days } } : {} }),
         tokData: JSON.stringify({ botToken: token, enabled: true }),
-        env: { TZ: 'America/New_York', DISCORD_BRIDGE_API: md.api, GREENROOM_TIMING: JSON.stringify(timing),
+        env: { TZ: 'America/New_York', DISCORD_BRIDGE_API: md.api, GREENROOM_TIMING: JSON.stringify({ ...timing, connectReadMs: opts.connectReadMs || 0 }),
           GREENROOM_NOW: opts.now || '2026-03-08T06:55:00Z' },
       });
       if (!await until(() => t.last?.connected, 8000)) throw new Error('Mock login did not finish: ' + t.out.slice(-420));
@@ -109,6 +109,32 @@ export async function verifyVoicePolicy({ rig, DF, mockDiscord, check, until, na
     check('GRN-247: a normal overnight span honors Leave until its adjacent window begins',
       first === Date.parse('2026-03-16T03:30:00Z') && left && next === Date.parse('2026-03-16T05:00:00Z') &&
       await until(() => joins().length === 2 && t.last.schedule.held, 2500));
+  });
+  await run({ days: days('12:00', '13:00'), connectReadMs: 600 }, async ({ t, md, joins, tick }) => {
+    const identities = md.identifies;
+    t.cmd('connect');
+    const reading = await until(() => t.out.includes('command: connect'), 2000);
+    t.cmd('leave');
+    const left = await until(() => t.out.includes('command: leave'), 2000);
+    const loggedIn = await until(() => md.identifies > identities && t.last.connected, 6500);
+    await nap(900);
+    check('C38: Leave during Connect allows login but does not resume a voice session',
+      reading && left && loggedIn && !t.last.schedule.open && !t.last.schedule.held && !t.last.channelId && !joins().length);
+    t.cmd('connect');
+    check('C38: a later explicit Connect can join outside the schedule after Leave',
+      await until(() => md.identifies > identities + 1 && t.last.channelId === '910' && t.last.schedule.held, 6500) &&
+      joins().length === 1);
+    t.cmd('leave');
+    const released = await until(() => !t.last.channelId && !t.last.schedule.held, 2500);
+    await tick('2026-03-08T16:00:00Z');
+    check('C38: the next scheduled window still opens after Leave',
+      released && await until(() => t.last.schedule.open && t.last.channelId === '910' && joins().length === 2, 3500));
+    const beforeReset = md.identifies;
+    t.cmd('connect');
+    t.cmd('reset-auth');
+    await nap(1500);
+    check('C38: Reset auth supersedes a delayed Connect entirely',
+      !t.last.connected && !t.last.schedule.held && md.identifies === beforeReset && joins().length === 2);
   });
   await run({}, async ({ t, md, joins }) => {
     const use = async (id, cmd, value = '') => {

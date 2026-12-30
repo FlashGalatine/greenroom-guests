@@ -24,7 +24,8 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
   confirmed in one numbered slot no longer confirms a second slot by label.
 - Open guest choices and conflicting drafts survive roster updates. A draft
   can be discarded separately. Exact-case matches take priority during
-  auto-add, including when the book is full. Long labels use their full text.
+  auto-add, including when the book is full. Ambiguous names and entries
+  with saved socials need manual linking. Long labels use their full text.
 - The invite builder explains local changes and saved camera or microphone
   restrictions. In view flags a raw `+` means space and `%2B` means plus.
 
@@ -33,7 +34,8 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
   refusing peer gets no voice feed. A replacement waits for the previous
   instance’s final save and stopped frame.
 - Scheduled joins and the next-join display agree across clock changes.
-  Leave cancels a pending channel change. Large guest rosters continue
+  Leave cancels a pending channel change and the voice part of a pending
+  Connect, even while credentials are still loading. Large guest rosters continue
   loading past 25 lookups and Stage rosters stay empty on reconnect.
 
 - Backups now carry the exact Streamer.bot instance name. Ordinary restores
@@ -41,6 +43,9 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
   for deliberate transfers and older files. Both require a verified copy
   of the destination. `--force` only overwrites a local save file. Without
   it, saves protect files created while Streamer.bot is responding.
+- Restore and transfers reject malformed camera, role and directory fields
+  before writing. A guarded restore publishes the replacement only after
+  verifying storage. If the live notification fails, run VDO Sync once.
 - A CLI restore now checks for intervening edits and verifies the saved
   value inside Streamer.bot. An unconfirmed write exits 2. Keep the recovery
   file and inspect the destination before retrying. [Update readers and recompile the VDO actions](docs/STREAMERBOT-SETUP.md#verified-recovery)
@@ -49,6 +54,8 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
 - Guest cameras, nameplates and the Discord roster now check the configured
   `instance` on reconnect. Update existing browser source URLs using the
   [profile setup](docs/STREAMERBOT-SETUP.md#using-the-same-address-for-more-than-one-bot).
+- Numbered cameras and their names clear when the director is disabled
+  or the room is cleared, even if an old stream ID remains in the update.
 - Empty sync replies clear the previous guest. A normal outage keeps the
   webcam and label together and clears Discord presence. Stale revisions,
   duplicate updates and malformed VDO frames leave the last good view alone.
@@ -61,6 +68,9 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
   follows its guest across row reordering. When a match is ambiguous, the
   dock holds the text for manual review. Older drafts can be viewed and
   copied without importing them into the active room.
+- After reconnect the director can recover a lost camera update. If the
+  saved room changed or was cleared, the dock keeps pending settings for
+  review instead of automatically writing the old room back.
 - The control pages retry refused subscriptions. A failed director worker
   falls back to a timer. The dock reports pending settings separately
   while it waits for the voice bridge.

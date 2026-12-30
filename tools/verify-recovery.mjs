@@ -4,10 +4,16 @@ import { createHash } from 'node:crypto';
 import { once } from 'node:events';
 import { writeFileSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebSocketServer } from 'ws';
 
+// Exercise the same reader as the guest source and Interview, independently
+// of the implementation of the backup format.
+const viewer = { window: {} };
+runInNewContext(await readFile(new URL('../overlay/nameplate-shared.js', import.meta.url), 'utf8'), viewer);
+const { validVdo } = viewer.window.GRNameplate;
 const hash = (s) => createHash('sha256').update(s).digest('base64');
 const config = (room) => ({
   schemaVersion: 3, room, password: 'fixture-room-key', rev: 106, writer: 'dock',
@@ -71,8 +77,8 @@ export async function verifyRecovery({ runNode, check }) {
       if (args.expectedHash && args.expectedHash !== hash(t.store)) { receipt('changed'); return; }
       t.bound = tag(args.restoreId) && tag(t.read) && args.restoreId !== t.read &&
         args.expectedHash === hash(t.store) && !('payload' in args);
-      if (!t.lostEcho) emit(frame(payload));
       if (t.late) {
+        emit(frame(payload)); // A premature echo from an older action is not proof.
         setTimeout(() => {
           emit({ type: 'vdo:error', message: 'store failed after broadcast' });
           receipt('failed');
@@ -80,6 +86,7 @@ export async function verifyRecovery({ runNode, check }) {
         return;
       }
       t.store = payload;
+      if (!t.lostEcho && !t.notifyFailed) emit(frame(payload));
       if (t.noise) {
         emit({ type: 'vdo:error', message: 'another action' });
         receipt('failed', { restoreId: 'b'.repeat(32) });
@@ -93,7 +100,7 @@ export async function verifyRecovery({ runNode, check }) {
       }
       if (t.drop) { receipt('stored', { restoreId: 'c'.repeat(32) }); return; }
       if (t.close) { ws.close(); return; }
-      receipt('stored', t.badHash ? { stateHash: hash('other') } : {});
+      receipt('stored', t.badHash ? { stateHash: hash('other') } : t.notifyFailed ? { notified: false } : {});
       if (t.ackLast) ack(t.ackLast);
     });
   });
@@ -121,15 +128,36 @@ export async function verifyRecovery({ runNode, check }) {
   const prior = (r) => r.recovery?.instance === r.peer && r.recovery.formatVersion === 2 &&
     r.recovery.vdoninja?.room === 'prior' && r.recovery.vdoninja.password === 'fixture-room-key' &&
     !r.recovery.vdoninja.roleSession && r.recovery.vdoninja.directory?.[0]?.displayName === 'One' &&
-    !r.recovery.vdoninja.directory[0].broadcastRole;
+    !r.recovery.vdoninja.directory[0].broadcastRole && validVdo(r.recovery.vdoninja);
   const applied = (r) => r.code === 0 && r.bound && r.writes === 1 && r.input?.room === 'new' &&
     r.input.password === 'fixture-room-key' && r.input.directory?.[0]?.displayName === 'One' &&
     !r.input.directory[0].broadcastRole && r.input.slots?.[0]?.streamID === '' &&
     r.input.roleSlots?.[0]?.streamID === '' && !r.input.roleSession &&
-    r.input.alwaysOnDirector === 'director-min' && prior(r) && noLeak(r);
+    r.input.alwaysOnDirector === 'director-min' && validVdo(r.input) && prior(r) && noLeak(r);
 
   try {
     await put('source.json', file);
+    for (const [field, patch] of [
+      ['enabled', { enabled: 'false' }], ['password', { password: null }], ['viewFlags', { viewFlags: {} }],
+      ['slots[0].slot', { slots: [{ slot: 5 }] }], ['slots[0].mode', { slots: [{ slot: 1, mode: 1 }] }],
+      ['slots[0].label', { slots: [{ slot: 1, label: 1 }] }], ['slots[0].streamID', { slots: [{ slot: 1, streamID: {} }] }],
+      ['slots[1].slot', { slots: [{ slot: 1 }, { slot: '1' }] }],
+      ['roleSlots[0].seat', { roleSlots: [{ role: 'host', seat: 0 }] }],
+      ['directory[0].socials', { directory: [{ socials: [{ platform: 4 }] }] }],
+    ]) {
+      await put('bad.json', { ...file, vdoninja: { ...source, ...patch } });
+      const bad = await run(['restore', 'bad.json', '--yes']);
+      check('GRN-244: reject unreadable ' + field + ' before contacting the destination',
+        quiet(bad) && !bad.requests.length && noLeak(bad) && bad.out.includes(field));
+    }
+    const missing = { ...source, slots: [{ label: 'missing number' }] };
+    await put('bad.json', { ...file, vdoninja: missing });
+    await put('legacy-bad.json', { ...legacy, vdoninja: missing });
+    for (const [cmd, args] of [['migrate', ['bad.json', '--from', 'Studio A']], ['import-legacy', ['legacy-bad.json']]]) {
+      const bad = await run([cmd, ...args, '--to', 'Studio B', '--yes'], b);
+      check('GRN-245: reject a missing slot number on ' + cmd,
+        quiet(bad) && !bad.requests.length && noLeak(bad) && bad.out.includes('slots[0].slot'));
+    }
     await put('old.json', legacy);
     await put('no-slots.json', { ...file, vdoninja: { ...source, slots: undefined } });
     await put('raw.json', source);
@@ -228,11 +256,14 @@ export async function verifyRecovery({ runNode, check }) {
       const test = await run(restore, options);
       check('GRN-244: proof of storage survives ' + label, applied(test) && (!options.director || JSON.parse(test.store).writer === 'director'));
     }
+    const silent = await run(restore, { notifyFailed: true });
+    check('GRN-244: a saved restore with failed notification advises Sync without retrying',
+      applied(silent) && /VDO Sync/.test(silent.out) && /do not retry/i.test(silent.out));
     const failed = await run(restore, { close: true });
     if (failed.recovery) {
       const recovered = await run(['restore', failed.paths[0], '--yes'], { store: failed.store });
       check('GRN-244: after reconnect the retained copy recovers the original room',
-        failed.code === 2 && recovered.code === 0 && recovered.input?.room === 'prior');
+        failed.code === 2 && recovered.code === 0 && recovered.input?.room === 'prior' && validVdo(recovered.input));
     } else check('GRN-244: recovery after disconnect requires the copy', false);
   } finally {
     for (const ws of server.clients) ws.terminate();

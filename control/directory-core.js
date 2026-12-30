@@ -228,7 +228,7 @@
   //   added      the keys of the entries it appended (for status text)
   //   linked     [{ index, id, username, name }] a Discord id filled into an AUTO entry whose name matched
   //   labeled    [{ index, label }] a VDO label filled into an AUTO entry that the guest's Discord name had created first
-  //   suggested  [{ index, id, username }] a CURATED entry whose name matches a Discord user: never linked silently (anyone can pick
+  //   suggested  [{ index, id, username }] a curated or ambiguous match: never linked silently (anyone can pick
   //              a Discord name), only offered to the operator; it changes nothing, so the pass stays a fixpoint
   //   skipped    how many new entries were not added because AUTO_MAX placeholders exist and none could be evicted
   //   evicted    input indices of the placeholders dropped to make room (only entries absent from the room and bound to no slot)
@@ -302,6 +302,20 @@
       return true;
     };
 
+    // Rank every eligible row before checking whether a link is safe. A
+    // curated exact match must never lose to a differently cased placeholder.
+    function matches(name, eligible) {
+      const key = fold(name), exact = canon(name);
+      if (!key) return [];
+      const same = [], folded = [];
+      for (const e of dir) {
+        if (!e || !eligible(e)) continue;
+        if (canon(e.displayName) === exact || canon(e.vdoLabel) === exact) same.push(e);
+        else if (fold(e.displayName) === key || fold(e.vdoLabel) === key) folded.push(e);
+      }
+      return same.length ? same : folded;
+    }
+
     for (const label of labels) {
       const key = labelKey(label);
       const c = canon(label);
@@ -309,13 +323,10 @@
       if (dir.some((e) => e && e.vdoLabel && canon(e.vdoLabel) === c)) continue; // an entry already has exactly this label
       // matched ignoring case, and no other live label collides with it by case: the same guest
       if (foldCount.get(fold(label)) === 1 && dir.some((e) => e && e.vdoLabel && fold(e.vdoLabel) === fold(label))) continue;
-      // the guest came into the voice channel first: their auto entry takes the label (never a curated one)
-      // Keep a voice row for its exact spelling when two labels differ only by case.
-      const canTake = (e) => e && !e.vdoLabel && e.auto;
-      let mi = dir.findIndex((e) => canTake(e) && canon(e.displayName) === c);
-      if (mi < 0 && foldCount.get(fold(label)) === 1) {
-        mi = dir.findIndex((e) => canTake(e) && fold(e.displayName) === fold(label));
-      }
+      // A voice-first placeholder may take only one unambiguous live label.
+      const voices = matches(label, (e) => !e.vdoLabel);
+      const mi = voices.length === 1 && isPlaceholder(voices[0]) &&
+        (canon(voices[0].displayName) === c || foldCount.get(fold(label)) === 1) ? dir.indexOf(voices[0]) : -1;
       if (mi >= 0) {
         if (orig[mi] >= 0) { dir[mi] = Object.assign({}, dir[mi], { vdoLabel: label }); labeled.push({ index: orig[mi], label }); } else dir[mi].vdoLabel = label;
         changed = true;
@@ -330,6 +341,9 @@
       changed = true;
     }
 
+    // Resolve both directions before assigning any ID. A second user with
+    // the same name must not lose the row to the first ID in sort order.
+    const pending = [], claims = new Map();
     for (const rawId of Object.keys(users).sort()) {
       const id = digits(rawId);
       if (!id) continue;
@@ -340,20 +354,22 @@
       if (!rawName) continue; // no name yet: the entry is added when the name arrives, not named after the snowflake
       // A date-shaped Discord name is never copied into the directory (see isDateShaped); the entry is named by the id.
       const username = isDateShaped(rawName) ? '' : rawName;
-      // Same human, already in the book under a VDO label or this exact name? An AUTO entry takes the id silently. A CURATED entry
-      // never does (a Discord name is self-chosen, anyone can pick "Bob"): it is only offered the link, and no twin is made.
-      const nameKey = fold(username);
-      const nameHits = nameKey ? dir.map((e, k) => (e && !e.discordUserId && (fold(e.displayName) === nameKey || fold(e.vdoLabel) === nameKey) ? k : -1)).filter((k) => k >= 0) : [];
-      if (nameHits.length) {
-        const exact = canon(username);
-        const idx = nameHits.find((k) => dir[k].auto && (canon(dir[k].displayName) === exact || canon(dir[k].vdoLabel) === exact))
-          ?? nameHits.find((k) => dir[k].auto);
-        if (idx !== undefined) {
-          const e = dir[idx];
+      const hits = matches(username, (e) => !e.discordUserId);
+      for (const e of hits) claims.set(e, (claims.get(e) || 0) + 1);
+      pending.push({ id, key, username, hits });
+    }
+    for (const { id, key, username, hits } of pending) {
+      if (hits.length) {
+        const e = hits[0];
+        if (hits.length === 1 && claims.get(e) === 1 && isPlaceholder(e)) {
+          const idx = dir.indexOf(e); // unrelated placeholders may have been evicted
           if (orig[idx] >= 0) { dir[idx] = Object.assign({}, e, { discordUserId: id }); linked.push({ index: orig[idx], id, username, name: e.displayName }); } else e.discordUserId = id;
           changed = true;
         } else {
-          suggested.push({ index: orig[nameHits[0]], id, username });
+          for (const row of hits) {
+            const index = orig[dir.indexOf(row)];
+            if (index >= 0) suggested.push({ index, id, username });
+          }
         }
         continue;
       }
