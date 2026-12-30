@@ -228,6 +228,10 @@ window.GRNameplate = (function () {
       return s;
     }
     const slot = slots.find((s) => s && Number(s.slot) === Number(slotNumber)) || null;
+    // Older numbered feeds can omit both fields. An explicit stop wins
+    // over a leftover webcam ID. Discord presence is independent of VDO.
+    if (slot && slot.mode !== 'discord' &&
+        (vdo.enabled === false || (typeof vdo.room === 'string' && !vdo.room.trim()))) return null;
     return slot;
   }
 

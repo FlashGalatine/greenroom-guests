@@ -409,6 +409,8 @@ async function restore(file) {
     const dropped = before - payload.directory.length;
     if (typeof payload.viewFlags !== 'string') payload.viewFlags = DEFAULT_VIEWFLAGS;
     Object.assign(payload, { schemaVersion: SUPPORTED_SCHEMA, rev: Math.max(Date.now(), rev + 1), writer: 'backup' });
+    const problem = GRBackup.stateProblem(payload);
+    if (problem) die('Cannot restore the prepared configuration. ' + problem, 2);
     const director = (v) => v.alwaysOnDirector === 'director-min' ? 'director-min' : 'dock';
     console.log('  current: ' + (prior ? summarize(prior) : cur.kind === 'empty' ? 'nothing saved yet' : 'invalid JSON'));
     console.log('  file:    ' + summarize(payload) + (dropped ? ' (' + dropped + ' directory entries dropped)' : ''));
@@ -434,6 +436,7 @@ async function restore(file) {
     // the reply after SetGlobalVar and its persisted read-back can confirm it.
     const restoreId = requestId();
     const restorePayload = JSON.stringify(payload);
+    let notified;
     try {
       const receipt = await sb.action('VDO Push', { restoreId, expectedHash: cur.stateHash, restorePayload },
         (m) => m.type === 'vdo:backup:result' && m.restoreId === restoreId);
@@ -441,12 +444,14 @@ async function restore(file) {
       if (receipt.result !== 'stored' || receipt.stateHash !== b64sha256(restorePayload)) {
         throw Error('The action did not verify the requested persisted state.');
       }
+      notified = receipt.notified !== false;
     } catch (e) {
       die('NOT confirmed restored. ' + e.message + ' ' + recovery +
         ' Check the saved state on this profile before trying again. Do not rely on an overlay or an echo.', 2);
     }
     console.log(`restored ${path} on ${JSON.stringify(sb.peer.name)}. The action verified the persisted value.`);
-    console.log('  Stream IDs were blanked. The designated director can now resolve the live cameras.');
+    if (!notified) console.warn('  Saved, but the live update failed. Do not retry the restore. Run VDO Sync and check the cameras.');
+    else console.log('  Stream IDs were blanked. The designated director can now resolve the live cameras.');
   } finally { sb.close(); }
 }
 

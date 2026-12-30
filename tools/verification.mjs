@@ -6,7 +6,15 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 export function results(print = console.log) {
   let passed = 0, failed = 0, errors = 0, skipped = 0;
-  function check(name, ok, detail) {
+  const ids = new Set();
+  function check(name, ok, detail, scenario = '') {
+    // A parameterized check must name its scenario. Diagnostics (times,
+    // ports, stacks) may change between runs and are never part of the ID.
+    if (typeof name !== 'string' || !name.trim() || typeof scenario !== 'string') return error('Invalid check identity');
+    const id = JSON.stringify([name, scenario]);
+    if (ids.has(id)) return error('Duplicate check identity ' + id);
+    ids.add(id);
+    if (!ok && process.env.GREENROOM_MUTATION === '1') print('  ASSERTION  ' + id);
     if (ok) passed++;
     else failed++;
     print(`  ${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && detail ? ' — ' + detail : ''}`);

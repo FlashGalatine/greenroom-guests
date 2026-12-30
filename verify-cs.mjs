@@ -214,18 +214,22 @@ async function main() {
         msg.stateHash === digest(state) && msg.result === outcome && msg.vdoninjaJson === (outcome === 'state' ? state : undefined));
     }
     const applied = await run('vdo-push', { args: restoreArgs, vars: before, newtonsoft: hasNewtonsoft });
-    check('GRN-244: confirmation follows the initial broadcast, write and exact persisted read-back',
+    check('GRN-244: broadcast and confirmation follow the write and exact persisted read-back',
       applied.result && applied.json.length === 2 && applied.json[0]?.vdoninjaJson === VDO_TXT &&
       result(applied)?.result === 'stored' && result(applied).stateHash === digest(VDO_TXT) &&
-      applied.vars['vdo.state'] === VDO_TXT && applied.trace.join(',') === 'Get:vdo.state,Broadcast,Set:vdo.state,Get:vdo.state,Broadcast',
+      applied.vars['vdo.state'] === VDO_TXT && applied.trace.join(',') === 'Get:vdo.state,Set:vdo.state,Get:vdo.state,Broadcast,Broadcast',
       applied.trace.join(','));
-    for (const [label, failure] of [['a failed broadcast', 'first'], ['a late write error', 'store'], ['an ignored write', 'ignore-store']]) {
+    for (const [label, failure] of [['a write error', 'store'], ['an ignored write', 'ignore-store']]) {
       const failed = await run('vdo-push', { args: restoreArgs, vars: before, throwOn: failure });
-      check('GRN-244: ' + label + ' cannot confirm a restore or replace the previous store',
+      check('GRN-244: ' + label + ' cannot notify a director, confirm a restore or replace the previous store',
         failed.result === false && failed.vars['vdo.state'] === stored && result(failed)?.result === 'failed' &&
-        !failed.json.some((msg) => msg?.result === 'stored') &&
-        (failure === 'first' ? !failed.trace.includes('Set:vdo.state') : failed.json[0]?.type === 'vdoninja:update'));
+        failed.json.length === 1 && !failed.json.some((msg) => msg?.type === 'vdoninja:update'));
     }
+    const silent = await run('vdo-push', { args: restoreArgs, vars: before, throwOn: 'first' });
+    check('GRN-244: a notification failure after saving preserves the verified receipt and the new state',
+      silent.result && silent.vars['vdo.state'] === VDO_TXT && silent.json.length === 1 &&
+      result(silent)?.result === 'stored' && result(silent).stateHash === digest(VDO_TXT) && result(silent).notified === false &&
+      silent.trace.filter((entry) => entry === 'Set:vdo.state').length === 1);
     const changed = await run('vdo-push', { args: restoreArgs, vars: [[true, 'vdo.state', DISC_TXT]] });
     check('GRN-245: a newer destination stops the restore before a broadcast or overwrite',
       changed.result === false && result(changed)?.result === 'changed' && changed.frames.length === 1 &&
