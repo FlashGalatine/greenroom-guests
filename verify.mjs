@@ -1303,6 +1303,20 @@ async function main() {
       H.clearThrough(60000);
       check('clearThrough(rev) forgets the pushes up to a rev (a replay that shows them) and keeps the newer ones; oldestInflightRev() is 0 with none',
         H.inflight.length === 1 && H.oldestInflightRev() === 60005 && (H.clearThrough(99999), H.oldestInflightRev() === 0));
+      const resume = mk('wR');
+      resume.receive({ rev: 61000, writer: 'wM' });
+      resume.sent(62000);
+      resume.sent(63000);
+      check('GRN-239: earlier revisions and losing ties cannot retire interrupted pushes',
+        resume.resume({ rev: 60999, writer: 'wZ' }).kind === 'stale' &&
+        resume.resume({ rev: 61000, writer: 'wA' }).kind === 'stale' && resume.inflight.length === 2);
+      const partial = resume.resume({ rev: 62000, writer: 'wR' });
+      check('GRN-239: a partial replay retires the interrupted batch and keeps its clock',
+        partial.kind === 'echo' && partial.lost && !resume.inflight.length && resume.nextRev() > 63000);
+      resume.sent(64000);
+      check('GRN-239: an accepted legacy replay retires lost sends without lowering the floor',
+        resume.resume({ slots: [] }).lost && !resume.inflight.length &&
+        resume.receive({ rev: 61999, writer: 'wZ' }).kind === 'stale');
       check('create() with no options works (a random writer id, the real clock) and two pages differ',
         /^w[0-9a-f]{16}$/.test(RV.create().writer) && RV.create().writer !== RV.create().writer && Math.abs(RV.create().nextRev() - Date.now()) < 1000);
     }

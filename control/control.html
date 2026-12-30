@@ -621,9 +621,10 @@
   // The signature (GRRev.sigOf: the state without rev, writer and schemaVersion) of the newest state this page believes Streamer.bot
   // holds or will hold: what it last pushed, or what it just adopted. A push goes out only when the state differs from it.
   let lastPushedSig = '';
-  let unsent = false;         // a push could not be sent (Streamer.bot unreachable): the edit is kept, and sent after the reconnect (GRN-11)
+  let confirmedState = ''; // exact last accepted wire snapshot, including its writer and revision
+  let unsent = false;         // local work awaiting a replay of that same baseline
   let lostPossible = false;   // the socket closed with a push still waiting for its echo: it may not have arrived
-  const MSG_UNSENT = 'SB offline, changes will be sent on reconnect';
+  const MSG_UNSENT = 'SB offline, changes will be sent on reconnect if the saved room is unchanged';
   let settingsUnsent = false; // a Discord settings edit could not be sent (Streamer.bot unreachable): it is kept and sent after the reconnect
   const anyUnsent = () => unsent || lostPossible || settingsUnsent;
   let adoptedForeign = false; // another writer's state was just adopted: a difference in stream IDs alone is corrected after two polls (GRN-64)
@@ -965,27 +966,36 @@
       clearActionError('vdo'); // (the next good VDO update takes a VDO action error's line away)
       // What is this? Its rev and writer say (control/vdo-rev.js): this page's own push coming back, something older than a state this
       // page already holds, or a newer (or legacy, rev-less) write to adopt.
-      const cls = revs.receive(v);
-      // A replay behind an unconfirmed push can prove it was lost. A
-      // stale replay on its own never activates the previous director.
-      if (cls.kind === 'stale' && !(lostPossible && cls.rev < revs.oldestInflightRev())) return;
+      const resume = synced && !profile.fresh;
+      const pendingEcho = GRRev.writerOf(v) === revs.writer && revs.pending(GRRev.revOf(v));
+      const cls = resume ? revs.resume(v) : revs.receive(v);
+      if (cls.kind === 'stale') return;
+      const incoming = GRRev.canonical(v);
+      const sameBase = confirmedState === incoming || (pendingEcho && cls.kind === 'echo');
+      if (cls.kind !== 'echo' || (cls.rev === revs.highest && cls.writer === revs.highestWriter)) confirmedState = incoming;
       profile.synced();
       lockEditor(false);
       clearTimeout(syncTimer);
+      if (resume) lostPossible = false;
+      if (synced && (unsent || cls.lost)) {
+        // A push replaces the entire room. Never merge an offline snapshot
+        // over a different room, restore or concurrent edit, even on this bot.
+        if (!sameBase || Number(v.schemaVersion) > SCHEMA_VERSION) {
+          holdRoom();
+          dropUnsent();
+        } else if (assembleAndPush(false, true) || unsent) {
+          syncDirectorFrame();
+          return;
+        }
+      }
       if (cls.kind === 'echo') { // our own push, or an older one of ours: never adopted. Matched by writer and rev, not by the text (GRN-149)
         if (!revs.inflight.length) { lostPossible = false; if (pillFault === 'unconfirmed') clearFault(); }
         gotConfig = true; syncedByMarker = false;
         renderExportButton();
         markSynced();
         syncDirectorFrame();
-        flushUnsent(v, cls); // (the replay after a reconnect can be this page's own last push: an edit made meanwhile still goes out)
         return;
       }
-      if (flushUnsent(v, cls)) {
-        syncDirectorFrame();
-        return;
-      }
-      if (cls.kind === 'stale') return;
       const firstSync = !synced;
       if (firstSync) dropUnsent(); // the form is replaced by the saved config: an edit that could not be sent before it arrived goes with the form
       const oldDir = cfg.directory;
@@ -1025,20 +1035,20 @@
     } else if (d.type === 'vdo:sync:empty') {
       // Empty is authoritative. Retain local drafts, but never repopulate
       // a cleared store with the last room or its pending automatic work.
-      if (synced && !syncedByMarker) {
-        if (unsent || lostPossible) {
-          heldRooms.push(JSON.stringify(assemblePayload(), null, 2));
-          $('showHeldRoom').hidden = false;
-        }
+      if (synced) {
+        if (unsent || lostPossible || revs.inflight.length) holdRoom();
+        const drafts = cfg.directory.filter(isDraft);
         suspendDirector(true);
         adoptCfg({ slots: [] });
+        cfg.directory.push(...drafts);
         autoAdded.clear();
         dropUnsent();
         gotConfig = false;
         lastPushedSig = '';
         revs.reset();
       }
-      if (!syncedByMarker) reappendDrafts(loadDrafts(), []);
+      confirmedState = '';
+      if (!synced) reappendDrafts(loadDrafts(), []);
       syncedByMarker = true;
       clearActionError('vdo');
       markSynced();
@@ -1145,17 +1155,7 @@
     cfg.alwaysOnDirector ? { alwaysOnDirector: cfg.alwaysOnDirector } : {}, { schemaVersion: SCHEMA_VERSION }, cfg.extra);
   }
 
-  // An edit that could not be sent while Streamer.bot was unreachable (unsent), or a push that may have been lost with the socket
-  // (lostPossible), goes out after the reconnect instead of being overwritten by the replay that comes with it (GRN-11). A possibly
-  // lost push is sent again only when the replay does not show a write that Streamer.bot ran after it; a config saved by a newer
-  // Greenroom is never written over (GRN-75). Returns whether it pushed.
-  function flushUnsent(v, cls) {
-    if (!synced || Number(v && v.schemaVersion) > SCHEMA_VERSION) return false;
-    const lost = lostPossible && revs.inflight.length > 0 && (cls.rev === 0 || cls.rev < revs.oldestInflightRev());
-    if (!unsent && !lost) return false;
-    return assembleAndPush(false, true);
-  }
-  // The saved config replaces the form: whatever could not be sent before it arrived is gone with the form.
+  // A fresh state or a held conflict has settled the pending send.
   function dropUnsent() {
     unsent = false; lostPossible = false;
     if (els.sbStatus.textContent === MSG_UNSENT && !settingsUnsent) setPill(els.sbStatus, 'SB: connected', 'live');
@@ -1607,9 +1607,14 @@
     }
   }
 
-  // An empty replay may displace an offline edit. Retain the old room
-  // privately in memory until the operator asks to see it.
+  // A changed or empty replay can displace local work. Keep the old room
+  // in memory only and reveal private settings solely on request.
   const heldRooms = [];
+  function holdRoom() {
+    heldRooms.push(JSON.stringify(assemblePayload(), null, 2));
+    $('showHeldRoom').hidden = false;
+    setCfgStatus('Saved room changed. Review pending room settings before reapplying any edits.');
+  }
   $('showHeldRoom').addEventListener('click', () => {
     for (const text of heldRooms.splice(0)) holdEdit(text);
     $('showHeldRoom').hidden = true;
