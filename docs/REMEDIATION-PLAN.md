@@ -16,7 +16,7 @@ The December review adds **20 findings** to the register. Nine are high, eight m
 | [23](#sprint-23--protect-the-dock-and-the-director) | Protect the dock and the director | Old callbacks and edits cannot cross profiles. Protect open rows and drafts. |
 | [24](#sprint-24--keep-guest-video-and-nameplates-in-sync) | Keep guest video and nameplates in sync | Greenroom and a separate StreamKit PR pass the same nine-page tests. |
 | [25](#sprint-25--make-recovery-verifiable) | Make recovery verifiable | Require an intended owner and proof of saved state. Require both names and a verified destination copy for a transfer. |
-| [26](#sprint-26--guard-the-optional-bridge-and-schedule) | Guard the optional bridge and schedule | Agree on clock-change behavior. Keep startup disabled during synthetic tests. |
+| [26](#sprint-26--guard-the-optional-bridge-and-schedule) | Guard the optional bridge and schedule | Use the first real minute and the first occurrence. Keep startup disabled during synthetic tests. |
 | [27](#sprint-27--explain-seat-assignment) | Explain seat assignment | Show who can be seated. Verify identity, eligibility and ordering. |
 | [28](#sprint-28--make-test-failures-trustworthy) | Make test failures trustworthy | Make each test prove its claim. Keep a record of outstanding historical checks. |
 | [29](#sprint-29--prepare-a-reproducible-release) | Prepare a reproducible release | Verify the downloadable archive, matching vendor file and a reversible upgrade. |
@@ -210,23 +210,34 @@ Keep both startup actions disabled. Test with a tokenless process, temporary con
 
 #### GRN-246 · Keep an optional bridge on its own profile · Medium
 
-[`sidecar/discord-bridge.mjs`](../sidecar/discord-bridge.mjs#L1351-L1455) (also lines 1593–1606) and [`actions/discord-bridge-start.cs`](../actions/discord-bridge-start.cs)
+[`sidecar/discord-bridge.mjs`](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/sidecar/discord-bridge.mjs#L1351-L1455) (also lines 1593–1606) and [`actions/discord-bridge-start.cs`](../actions/discord-bridge-start.cs)
 
 A tokenless bridge reconnected to the second mock and sent a favorite from the first profile. Both production launchers are disabled. This is a risk on activation.
 
 Pin the expected instance before commands or publication. Separate configuration, credentials, process guards and launcher settings per profile. Reject cross-profile takeover and bound the handshake.
 
-- [ ] With two isolated mocks, verify wrong, silent and refused peers receive no state. A correct reconnect restores one heartbeat stream. A second launch must leave the correct process and settings intact.
+- [x] With two isolated mocks, verify wrong, silent and refused peers receive no state. A correct reconnect restores one heartbeat stream. A second launch must leave the correct process and settings intact.
+
+**Verified 30 December 2026** with [two local peers and separate profiles](../tools/verify-bridge-profile.mjs).
+A silent peer, a wrong or blank name, a changed Hello, an unanswered handshake and a refused or incomplete acknowledgement received no state. Only a confirmed subscription started the simulated Discord client. A correct return produced a single heartbeat stream. A competing profile could neither replace the process nor change its files. See the [setup steps](STREAMERBOT-SETUP.md#5-the-discord-bridge-sidecar-optional).
+
+The [lifecycle tests](../verify.mjs) cover a final-attempt reconnect, simultaneous launches and takeover during a queued save. The old process holds the guard through its stopped frame. A silent legacy holder blocks installation. Version-only upgrades and matching manual installs keep their packages. The hidden action requires a local profile. The guide records forced exit status and which saved picks retry. The command list includes `quit` and the old accent example is corrected. This covers C33–35, C39, C43–44, C48, C62–64 and review #14.
+
+The [simulated gateway checks](../tools/verify-voice-policy.mjs) cover C36–37, C40–41 and review #15. Delayed USE results cannot reverse Leave, favorite removal or replacement of the Discord client. A timed-out bot retries after expiry. Stage rosters stay empty on re-identification. Guest lookups drain beyond 25 while skipping departures. Both production launch actions stayed disabled. No real token, channel or voice call was used.
 
 #### GRN-247 · Make the advertised join time match the schedule · Medium
 
-[`sidecar/schedule.mjs`](../sidecar/schedule.mjs#L40-L73) and [`sidecar/discord-bridge.mjs`](../sidecar/discord-bridge.mjs#L852-L862)
+[`sidecar/schedule.mjs`](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/sidecar/schedule.mjs#L40-L73) and [`sidecar/discord-bridge.mjs`](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/sidecar/discord-bridge.mjs#L852-L862)
 
 In `America/New_York` on 8 March 2026, a 02:30–04:00 window opened at 03:00 but advertised 03:30. A 02:30–02:45 window advertised an opening it never had. On 1 November a 01:15–01:45 window opened twice.
 
 Define how missing and repeated wall times should behave. Use one rule for the displayed next opening and automatic eligibility. Keep manual leave and an operator hold effective.
 
-- [ ] Test both transitions, an ordinary day, an overnight span and adjacent windows with a fake clock. Assert the displayed time, opening count and join requests against the agreed rule.
+- [x] Test both transitions, an ordinary day, an overnight span and adjacent windows with a fake clock. Assert the displayed time, opening count and join requests against the agreed rule.
+
+**Approved rule, 30 December 2026.** Both eligibility and the displayed next start use the same local calendar interval. A missing start moves to the first remaining minute. A completely missing interval is skipped. Each repeated boundary uses its first occurrence. A join already held survives the close. Leave survives the repeated hour and a delayed first tick.
+
+The [calendar tests](../tools/verify-schedule.mjs) cover one-hour and half-hour changes. The [bridge tests](../tools/verify-voice-policy.mjs) compare the advertised epoch with actual gateway join requests across both changes, a wholly missing interval and adjacent overnight windows. The feed format is unchanged.
 
 ### Sprint 27 · Explain seat assignment
 
@@ -348,7 +359,7 @@ Keep the earlier review numbers separate from the GRN inventory. These results a
 
 ## Release and off-air checks
 
-1. **Before implementation** preserve the 15 existing decisions. Sprints 23–25 record the identity, compatibility and deliberate transfer rules. Agree on the daylight-saving rule before Sprint 26. Family-wide authentication, a real voice call and any change to Galatine’s layout are separate operator choices.
+1. **Before implementation** preserve the 15 existing decisions. Sprints 23–25 record the identity, compatibility and deliberate transfer rules. Sprint 26 records the approved daylight-saving rule. Family-wide authentication, a real voice call and any change to Galatine’s layout are separate operator choices.
 2. **For every code PR** reproduce the affected case with synthetic data. Run clean root and sidecar installs, both npm audits, `npm run verify`, `npm run verify:render` and `npm run verify:cs` with the actual serializer. Record compiler or library skips as incomplete. Use isolated mock ports and serial runs or independent directories. Run `node scripts/test-interview.mjs` and the nine-page matrix whenever the wire format, seat rules or kit change.
 3. **Before a rollout** save a protected copy of configuration and exports for each profile, compare recovery files and prove a restore on a spare. Back up the actions, queues, HTTP maps, launcher options, OBS collection, customized assets and previous bundles. Keep sensitive material outside source control and web roots. Use a schema-compatible recovery tool.
 4. **Upgrade one bot at a time** with outputs idle. Stop the optional bridge and unload the old controls. Stage the matching bundle, maps and launcher path. Refresh the dock, designated director, guest sources, plates and all third-party readers before changing producers. Compile each reviewed action. Check the three-action queue after restart and measure real execution order with back-to-back push and sync calls on the spare.

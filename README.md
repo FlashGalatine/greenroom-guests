@@ -105,7 +105,10 @@ or click **<> Code → Download ZIP** on the repo page and extract it.
    connected. It sets **No auto-fill** for this show and keeps the saved role.
 
 **B — add Discord voice (roster overlay + voice-only slots):**
-1. `cd sidecar && npm install` (Node ≥ 22.12; if you start the bridge from Streamer.bot's
+1. Copy [the bridge profile](sidecar/bridge-profile.example.json) to
+   `sidecar/bridge-profile.json`. Set the exact Streamer.bot instance name,
+   its endpoint and a unique guard port. Give each installation a separate
+   sidecar folder outside all HTTP maps. Run `cd sidecar && npm ci` (Node ≥ 22.12; if you start the bridge from Streamer.bot's
    `Discord Bridge Start` action, **restart Streamer.bot after installing Node**: it reads its
    PATH only when it starts). The details of steps 1 to 3 are in
    [docs/STREAMERBOT-SETUP.md](docs/STREAMERBOT-SETUP.md), §5.
@@ -242,8 +245,8 @@ profile migration checks and proposed work. The steps below cover released versi
    `quit` onwards; it leaves the call and exits), otherwise end its `node.exe` in Task Manager (a hidden one that
    `Discord Bridge Start` launched too).
 3. **Extract the new version over the old folder** (the download holds no `sidecar/discord-tokens.json`,
-   `sidecar/discord-voice-config.json` or `backups/`, so extracting over the folder keeps them; an edited
-   `start-discord-bridge.bat` is replaced, so put your options back). If you extract into a new folder instead, first
+   `sidecar/discord-voice-config.json`, `sidecar/bridge-profile.json` or `backups/`).
+   Put earlier command-line overrides in the local bridge profile. If you extract into a new folder instead, first
    copy those across (and any `vdo-state-*.json` backups lying in the root), point the Streamer.bot Path → Folder maps
    and `BUNDLE` at the new folder, and delete the old folder once it works: it still holds the token file and the backups.
 4. Run `npm install` in `sidecar/` again (and in this folder once, `npm install --omit=dev`, for the backup CLI).

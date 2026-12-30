@@ -10,7 +10,7 @@
 //      click COMPILE — it must report success.
 //
 // Commands (docs/PROTOCOL.md): connect | leave | reset-auth | set-current |
-// favorite-add | favorite-update | favorite-remove | set-settings. `value` is ALWAYS
+// favorite-add | favorite-update | favorite-remove | set-settings | quit. `value` is ALWAYS
 // a plain string on the wire — structured values are JSON strings the sidecar
 // JSON.parses. This C# just escapes it as a string; it never parses anything.
 // The bot token NEVER travels this bus (file-only, sidecar/discord-tokens.json).

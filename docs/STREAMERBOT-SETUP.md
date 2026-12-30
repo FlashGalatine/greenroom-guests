@@ -57,19 +57,12 @@ existing install is in the README ("Updating").
     address (`&sbport=` after an existing `?`). The control page's Copy and Open buttons
     carry it for the addresses they build **only when the control page itself was opened
     with it**; the roster and director-min addresses you add by hand.
-  - Give the bridge the address on its command line: start the `.bat` with it
-    (`start-discord-bridge.bat --sb-ws-url=ws://127.0.0.1:<port>/`: the `.bat` passes its arguments to both of its
-    `node` lines), or put it in `psi.Arguments` of `Discord Bridge Start`
-    (`psi.Arguments = "discord-bridge.mjs --sb-ws-url=ws://127.0.0.1:<port>/";`).
-    `SB_WS_URL` and `SB_WS_PORT` still work from a console, or as a Windows user variable plus
-    a Streamer.bot restart (which survives an update, unlike an edit of the `.bat` or the action).
-    **Do not call `Environment.SetEnvironmentVariable` inside the action**: that changes Streamer.bot's own
-    environment for every program it starts afterwards.
-  - Two more settings: the single-instance guard port (`--guard-port=` on the same command line, or
-    `GREENROOM_GUARD_PORT`, default 7495), and how long the bridge waits for Streamer.bot to come back before it
-    leaves voice and exits when exit-on-close is on (`GREENROOM_SB_EXIT_GRACE_MS`, default 8000 ms, never less
-    than 1000): that one is an environment variable only (a console, or a Windows user variable plus a
-    Streamer.bot restart).
+  - For the optional voice bridge, set `sbWsUrl`, a distinct `guardPort` and the
+    exact Streamer.bot `instance` name in that installation’s
+    [bridge profile](#5-the-discord-bridge-sidecar-optional). Keep its settings
+    and credentials in the same private sidecar directory.
+    `GREENROOM_SB_EXIT_GRACE_MS` controls the exit grace period when enabled.
+    Its default is 8000 ms with a minimum of 1000 ms.
   - **Open the pages as `http://127.0.0.1:<port>/…` (or `http://localhost:<port>/…`), never by
     LAN address or computer name.** Those are not secure contexts: vdo.ninja refuses an insecure
     parent page, so the director does not start (the pill says "director: needs a secure page
@@ -208,7 +201,7 @@ for what the receipt proves.
    `…\greenroom-guests\sidecar` path. **Change only that line.** `BUNDLE_PLACEHOLDER`, two lines below it,
    must keep its original text: the action treats a `BUNDLE` equal to it as not set, so a find-and-replace that puts
    your path on both lines gives "BUNDLE is still the placeholder" although the path is right. The action checks that the folder exists, holds
-   `discord-bridge.mjs` and has `node_modules`, and logs which one is wrong; it finds
+   `discord-bridge.mjs`, `bridge-profile.json` and `node_modules`, and logs which one is wrong; it finds
    Node as Windows finds it (Streamer.bot's own PATH first); only if `node` is not found
    there does it look for `node.exe` in the Node.js registry key, `%ProgramFiles%\nodejs`
    and the freshly read Machine and User PATH. It then waits two seconds and reports a
@@ -540,7 +533,23 @@ director-min designated, the dock can close and reopen without ending the show.
 
 Webcam-only users skip this whole section — nothing else depends on it.
 
-1. `cd sidecar && npm install` (Node **≥ 22.12**; the only place the discord.js
+**Before enabling any startup trigger**, make a separate private sidecar
+directory for each Streamer.bot installation. Copy
+[bridge-profile.example.json](../sidecar/bridge-profile.example.json) to
+`bridge-profile.json` there. Use the exact, case-sensitive `Hello.info.name`
+shown by that installation, its local `sbWsUrl` and a unique integer
+`guardPort`. The example uses Studio A and port 7495. Choose different
+names and ports for other installations. Keep `discord-tokens.json` and
+`discord-voice-config.json` beside this file and outside all HTTP maps.
+Keep credentials out of the profile and the URL.
+
+The batch file, npm scripts and hidden action select this profile even if
+Windows has settings from another launch. On every connection the bridge
+checks the name before authentication. It waits for a successful subscription
+before accepting commands, publishing state or starting Discord. This catches
+accidental cross-connections. A name check alone cannot authenticate a server.
+
+1. `cd sidecar && npm ci` (Node **≥ 22.12**; the only place the discord.js
    stack exists). If you start the bridge with the `Discord Bridge Start` action,
    **restart Streamer.bot after installing Node**: it reads its PATH only when it
    starts (the action also looks in the registry, Program Files and the saved
@@ -564,17 +573,15 @@ Webcam-only users skip this whole section — nothing else depends on it.
    re-reads it every time (a corrected token is adopted, an empty one or a deleted
    file forgets the token). The launcher `start-discord-bridge.bat` installs what is missing or stale itself, but never under a bridge that is already running (close that one first). A file that exists but is not valid JSON is reported as
    that ("re-save it as UTF-8 (no BOM)"), never as missing, and is never overwritten.
-4. Start the bridge: double-click `start-discord-bridge.bat` (visible log), or
-   `npm run bridge` from the repo root, or the `Discord Bridge Start` action
-   (hidden, auto-start). A second instance exits cleanly (single-instance guard
-   on `:7495`); a **newer** build asks an older one to quit and takes over (stop an
-   old bridge from before this release yourself first: it has no `quit` command).
-   Options go on the command line, in an edited `.bat` or `npm run bridge -- …`:
-   `--sb-ws-url=ws://127.0.0.1:8080/`, `--guard-port=7495`,
-   `--exit-on-sb-close=1`; an argument wins over `SB_WS_URL`,
-   `GREENROOM_GUARD_PORT` and `GREENROOM_EXIT_ON_SB_CLOSE`. The `Discord Bridge
-   Start` action cannot set environment variables: do not launch the bridge with
-   a "Run a Program" sub-action that sets some, or waits for exit.
+4. Double-click `start-discord-bridge.bat` for a visible log, use `npm run bridge`
+   from the repo root, or run `Discord Bridge Start` with `BUNDLE` pointing to the
+   matching sidecar folder. A second copy exits. A newer build can replace a
+   holder only if both use the same name, endpoint and file paths. It waits for
+   the previous build to leave, finish pending saves and send its final update.
+   Stop older unscoped bridges or builds needing a dependency update yourself
+   first. The batch file takes the guard during installation, even if a previous
+   owner sends no banner. A version-only change does not require a reinstall.
+   Keep the shell launch in the supplied action to avoid inheriting sockets.
 5. In the control page: put **your own Discord user ID** in the streamer id box (the roster
    shows you first and `hideWhenAbsent` follows you), save a favorite (server ID / **regular
    voice channel (not a Stage)** ID), press **USE**, then **Connect**. The pill should go
@@ -585,8 +592,10 @@ Webcam-only users skip this whole section — nothing else depends on it.
    Stage, no View Channel + Connect, a full channel) shows the reason in the status
    line for about a minute and changes nothing: the bot stays in the channel it was
    in, with its roster. (Pressed before **Connect**, USE just saves the pick, and
-   the same check runs when the bot logs in: a saved channel that fails it is not
-   joined and its reason stays on the status line until you pick another channel.)
+   the same check runs when the bot logs in. A full channel, a timeout or a
+   temporary failure is retried. For a missing channel, a Stage or missing
+   permissions, fix the configuration and press USE or Connect again.)
+   Leave, Connect and removing the last matching favorite cancel a pending USE.
    Removing the favorite that is the current channel makes the bot leave it, unless
    another favorite names the same channel. Guests invited into a call (they are not
    server members) appear in the roster by their nickname or Discord name, with
@@ -635,11 +644,21 @@ enabled, losing SB's WebSocket for longer than the grace window
 (`GREENROOM_SB_EXIT_GRACE_MS`, default 8000 ms) makes the bridge disconnect from
 voice cleanly and exit; an SB **restart** reconnects inside the window (the bridge
 retries about once a second meanwhile, and makes one last attempt when the window
-ends) and cancels the shutdown. The env var `GREENROOM_EXIT_ON_SB_CLOSE=1` forces
-it on (or `=0` off) regardless of the saved setting, and so does
-`--exit-on-sb-close=1` / `=0` in an edited `.bat`. The bridge outlives
+ends). Only a successful subscription to the selected instance cancels
+the shutdown. Set `exitOnSbClose` in `bridge-profile.json` to `true` or
+`false` for an explicit override, or omit it to use the dock setting. The bridge outlives
 Streamer.bot on any SB exit when this is off: there may be no listener to see
 in `netstat`, look for `node.exe` as a client of the SB port.
+
+**Managed console launches.** For a separate process with explicitly managed
+files, run `node sidecar/discord-bridge.mjs` directly with
+`DISCORD_BRIDGE_CONFIG` and `DISCORD_BRIDGE_TOKENS` set to different private
+files. Set `GREENROOM_INSTANCE` and `GREENROOM_GUARD_PORT` for that process.
+`SB_WS_URL` defaults to loopback on `SB_WS_PORT` or 8080. The arguments
+`--instance=`, `--guard-port=`, `--sb-ws-url=` and `--exit-on-sb-close=1`
+or `=0` override those process variables and `GREENROOM_EXIT_ON_SB_CLOSE`.
+For a profile directory, use `--profile-dir=` alone. Keep these settings
+local to the process.
 
 **Only join on a schedule.** By default the bot joins the saved channel every time
 the bridge starts and the bot logs in. If the bridge starts with Streamer.bot and
@@ -650,6 +669,12 @@ the start runs into the next day: Friday `20:00` to `01:00` ends Saturday at 01:
 and the row shows *(+1 day)*. The same start and end is a full 24 hours. It
 persists to `settings.schedule`.
 
+- If the clock skips the start, the window opens at the first real
+  minute left in it. A skipped 02:30–04:00 window starts at 03:00 when
+  the jump ends there. A 02:30–02:45 window is skipped entirely.
+  During a repeated hour each boundary uses its first occurrence.
+  The next-join display uses these same instants. Leave remains in
+  effect until a new opening or a manual join.
 - The bridge then joins **by itself** only inside a ticked time: at login, and
   when a ticked time begins while the bridge is running (it looks every 30 s).
   Outside it the bot logs in and waits, and the status line says
@@ -674,10 +699,12 @@ persists to `settings.schedule`.
 A control page newer than the bridge shows *"This bridge is older than the join
 schedule"* and keeps the boxes disabled: update the sidecar folder and restart it.
 
-**How the bridge stops.** Every way out is one routine: it pushes a final state
+**How the bridge stops.** A bridge with a verified connection sends a final state
 (`stopped: true`, nobody in voice) to Streamer.bot, leaves the voice call once and
 exits. That covers Ctrl+C, Ctrl+Break, closing its window, the `quit` command and
 exit-on-close, and a crash (exit code 1, the error in the pushed `rpc.error`).
+If the log worker stays frozen, forced termination may return a nonzero
+status even for a requested stop. Check that the old process has exited.
 **Ending `node.exe` in Task Manager** (the hidden instance the SB action starts
 included) cannot leave cleanly: the bot stays in the call until Discord times it
 out, so use exit-on-close or the `quit` command for that setup: press **Stop bridge** in the
@@ -841,12 +868,10 @@ enforced", it has none.
 - **SB can't restart its WS/HTTP server after a crash** → an orphaned helper
   child is holding the sockets; kill stray `node.exe` (see §2 UseShellExecute).
 - **`Discord Bridge Start` logs a warning and no bridge appears** → the log line says which: `BUNDLE is still the placeholder` or `BUNDLE does not exist` (edit the `BUNDLE` const and compile again), `discord-bridge.mjs is not in …` (BUNDLE is not the sidecar folder), `node_modules is missing` (run `npm install` in `sidecar/` or run `start-discord-bridge.bat` once), `node was not found` (restart Streamer.bot after installing Node, or use the .bat), `bridge exited with code N` (run `start-discord-bridge.bat` to see the error). An older copy of the action logs `launched` in the first three cases and starts nothing: re-paste it.
-- **Bridge exits immediately** → it says why in its log. Another program, or a
-  Greenroom bridge older than this release (it sends no banner), holds the guard
-  port `:7495` ("held by another program or by a Greenroom bridge older than this
-  release"): check with `netstat -ano | findstr 7495`, end that `node.exe`, or set
-  `--guard-port=` / `GREENROOM_GUARD_PORT`. A running bridge of the same or a newer
-  version says so and exits; Node older than 22.12 says "Node >= 22.12 required".
+- **Bridge exits immediately** → check the exact `instance`, `sbWsUrl` and
+  `guardPort` in `bridge-profile.json` and use Node 22.12 or newer. A matching
+  copy already running is harmless. For a busy port, identify the owner
+  before stopping a known bridge. Give other profiles distinct ports.
 - **The bridge window shows "Select" in its title and stops scrolling** → a click in
   the console window starts a text selection (QuickEdit) and Windows pauses the
   program that writes to it. The bridge writes its log from a worker thread, so its

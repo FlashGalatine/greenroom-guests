@@ -56,7 +56,7 @@ const TIMEOUT = { verify: 25 * 60_000, render: 60 * 60_000, cs: 5 * 60_000 };
 // a live bridge or a real token file.
 const ENV_KEEP = ['PATH', 'Path', 'PATHEXT', 'SystemRoot', 'SYSTEMROOT', 'windir', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'LANG', 'LC_ALL', 'TZ', 'GREENROOM_CSC', 'GREENROOM_NEWTONSOFT_DLL'];
 // The per-install files that must never be copied: the bot token, the saved voice config, the room-password snapshots, atomic-write leftovers.
-const PER_INSTALL = /[\\/](sidecar[\\/]discord-(tokens|voice-config)\.json|vdo-state-[^\\/]*\.json|[^\\/]*\.tmp|[^\\/]*\.corrupt-[^\\/]*)$/;
+const PER_INSTALL = /[\\/](sidecar[\\/](?:bridge-profile|discord-(tokens|voice-config))\.json|vdo-state-[^\\/]*\.json|[^\\/]*\.tmp|[^\\/]*\.corrupt-[^\\/]*)$/;
 
 const readText = (f) => readFileSync(f, 'utf8');
 function apply(m, text) {

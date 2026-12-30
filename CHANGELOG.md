@@ -11,6 +11,14 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
 
 ## [Unreleased]
 
+- The optional bridge now requires [a per-installation profile](docs/STREAMERBOT-SETUP.md#5-the-discord-bridge-sidecar-optional).
+  Set it up before refreshing the hidden launch action. A wrong, silent or
+  refusing peer gets no voice feed. A replacement waits for the previous
+  instance’s final save and stopped frame.
+- Scheduled joins and the next-join display agree across clock changes.
+  Leave cancels a pending channel change. Large guest rosters continue
+  loading past 25 lookups and Stage rosters stay empty on reconnect.
+
 - Backups now carry the exact Streamer.bot instance name. Ordinary restores
   and dock imports require the same owner. Use [`migrate` or `import-legacy`](README.md#transfer-or-import-an-older-file)
   for deliberate transfers and older files. Both require a verified copy
@@ -209,7 +217,7 @@ The control page's Discord panel sends only what you changed, waits for the brid
 
 ### Fixed
 
-- **A setting edit no longer overwrites the others, or gets overwritten.** The size, colour and tick-box controls stay greyed out until the bridge has reported its settings, and each edit sends only the key you changed (one `set-settings` per 400 ms): a value you set by hand in the config file (an accent colour as `R,G,B`, `exitOnSbClose` as `1`) is no longer written back as something else. A value you just sent is not flipped back by the 120 ms voice feed; the bridge's echo, or 3 seconds, ends that. A size is held to its range (24–128 and 32–160) before it is sent, a blank size or a name typed into the streamer id box sends nothing and the box shows the bridge's value again (a name says why). An edit made while Streamer.bot is unreachable is kept, the SB pill says it will be sent on reconnect, and it goes out when the connection is back.
+- **A setting edit no longer overwrites the others, or gets overwritten.** The size, colour and tick-box controls stay greyed out until the bridge has reported its settings, and each edit sends only the key you changed (one `set-settings` per 400 ms): a supported value you set by hand in the config file is preserved. Correction to the original note — use a named accent and a boolean for `exitOnSbClose`. The bridge resets an unsupported `R,G,B` accent to cyan. A value you just sent is not flipped back by the 120 ms voice feed; the bridge's echo, or 3 seconds, ends that. A size is held to its range (24–128 and 32–160) before it is sent, a blank size or a name typed into the streamer id box sends nothing and the box shows the bridge's value again (a name says why). An edit made while Streamer.bot is unreachable is kept, the SB pill says it will be sent on reconnect, and it goes out when the connection is back.
 - **The status pill says what is going on.** It shows the channel the bot watches (`in voice · 3 present · Main Hang`), `moved in Discord · 3 present — USE returns the bot` in amber when someone dragged the bot elsewhere, `reconnecting to Discord…`, that the saved channel is not joined, `bridge stopped`, and `bridge: feed stale — is the sidecar running?` when three heartbeats pass with no message (a Streamer.bot that is itself down is not blamed on the sidecar). With no feed at all it asks whether the sidecar is running and pointed at this SB port. Long texts wrap instead of being cut, and at a 460 px dock nothing runs off the side.
 - **Lines under the pill.** The sticky config warning (a config that could not be used or saved), `speaking detection may have stopped: run npm update in sidecar/`, and a note when the bridge is older than the sidecar this page shipped with or reports no version.
 - **Favorites.** The list repaints after USE, LOAD and remove, and ACTIVE shows only while the bot is really in that channel. **Save favorite** takes a `discord.com/channels/…` link (also ptb, canary and discordapp.com) or two ids of 17–20 digits, and says so when they are wrong; after **LOAD** the button reads `Update "<name>"` (with **New instead** to leave that mode) so a Save cannot overwrite the loaded favorite by surprise; the name is cleared only when the list shows the favorite, and a hint says so if it never does; a channel that is already saved keeps its first name and the page says so.

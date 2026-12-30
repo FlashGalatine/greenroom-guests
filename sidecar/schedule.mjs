@@ -2,7 +2,7 @@
 // settings.mjs (which imports it), so the bridge, the mock bridge and the tests use the very same rule.
 //
 // One window per weekday (Sunday first): a tick, a start and an end as "HH:MM" on a 24-hour clock, in the PC's local time. An end at or
-// before the start means the window ends the next day (20:00 to 01:00); a start equal to the end is 24 hours. The start is inside the
+// before the start means the window ends the next day (20:00 to 01:00); an equal start and end means the same local time the next day. The start is inside the
 // window, the end is not. The schedule only decides whether the bridge may START a join: nothing here ever makes the bot leave.
 
 export const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -33,41 +33,52 @@ export function sanitizeSchedule(base, update) {
 
 const minutes = (hhmm) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 
-// Which ticked window is `date` (read by its local fields) inside? The weekday (0 to 6) the window belongs to: today's window, or else the
-// part of yesterday's that runs past midnight; -1 when no window is open. Two windows can be open at once (yesterday's tail and today's):
-// today's is named, so the start of a window shows as a change of the answer even when the schedule never closed in between.
-// `enabled` is the caller's business.
-export function scheduleWindow(schedule, date) {
-  const days = schedule && schedule.days;
-  if (!Array.isArray(days) || days.length !== 7) return -1;
-  const now = date.getHours() * 60 + date.getMinutes();
-  const t = date.getDay(), today = days[t];
-  if (today && today.on) {
-    const s = minutes(today.start), e = minutes(today.end);
-    if (e > s ? now >= s && now < e : now >= s) return t;
-  }
-  const y = (t + 6) % 7, yesterday = days[y];
-  if (yesterday && yesterday.on) {
-    const s = minutes(yesterday.start), e = minutes(yesterday.end);
-    if (e <= s && now < e) return y;
-  }
-  return -1;
+// Work in local calendar days, then compare real instants. A Date made
+// from local fields picks the first occurrence of a repeated minute.
+// For a skipped minute it advances by the gap. Walk back to the first
+// real minute after that gap, even when the shift is only half an hour.
+const calendar = (date, offset) => new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate() + offset));
+function boundary(day, minute) {
+  const at = new Date(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), 0, minute);
+  const wall = (d) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes());
+  const target = day.getTime() + minute * 60000;
+  if (wall(at) === target) return at.getTime();
+  let first = at.getTime();
+  while (wall(new Date(first - 60000)) >= target) first -= 60000;
+  return first;
 }
 
-// Is `date` inside a ticked window?
-export const scheduleOpen = (schedule, date) => scheduleWindow(schedule, date) >= 0;
+function interval(schedule, date, offset) {
+  if (!Array.isArray(schedule?.days) || schedule.days.length !== 7) return null;
+  const day = calendar(date, offset);
+  const weekday = day.getUTCDay();
+  const rule = schedule.days[weekday];
+  if (!rule?.on) return null;
+  const from = minutes(rule.start), to = minutes(rule.end);
+  const start = boundary(day, from);
+  const end = boundary(to > from ? day : calendar(date, offset + 1), to);
+  // If both boundaries collapsed to the end of a gap there was no opening.
+  return start < end ? { weekday, start, end } : null;
+}
 
-// When the next ticked window starts, strictly after `date`: epoch ms, or null when no day is ticked. Built from local date fields
-// (today and the seven days after it), so a daylight-saving change needs no handling.
+// Today's window takes priority over yesterday's overnight tail. Keep
+// the start instant as well as the weekday so different weeks are distinct.
+export function currentInterval(schedule, date) {
+  for (const offset of [0, -1]) {
+    const w = interval(schedule, date, offset);
+    if (w && w.start <= date.getTime() && date.getTime() < w.end) return w;
+  }
+  return null;
+}
+
+export const scheduleWindow = (schedule, date) => currentInterval(schedule, date)?.weekday ?? -1;
+export const scheduleOpen = (schedule, date) => !!currentInterval(schedule, date);
+
+// Strictly after now. Allow a second week if the next window disappears.
 export function scheduleNextStart(schedule, date) {
-  const days = schedule && schedule.days;
-  if (!Array.isArray(days) || days.length !== 7) return null;
-  for (let i = 0; i <= 7; i++) {
-    const day = new Date(date.getFullYear(), date.getMonth(), date.getDate() + i);
-    const d = days[day.getDay()];
-    if (!d || !d.on) continue;
-    const at = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Number(d.start.slice(0, 2)), Number(d.start.slice(3, 5))).getTime();
-    if (at > date.getTime()) return at;
+  for (let i = 0; i <= 14; i++) {
+    const w = interval(schedule, date, i);
+    if (w && w.start > date.getTime()) return w.start;
   }
   return null;
 }

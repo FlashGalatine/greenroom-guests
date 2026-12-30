@@ -35,6 +35,9 @@ import { resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import './tools/verify-role-slots.mjs';
+import { verifySchedule } from './tools/verify-schedule.mjs';
+import { verifyBridgeProfile } from './tools/verify-bridge-profile.mjs';
+import { verifyVoicePolicy } from './tools/verify-voice-policy.mjs';
 import { verifyRecovery } from './tools/verify-recovery.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -79,7 +82,7 @@ function cleanEnv(extra = {}) {
   for (const k of ENV_KEEP) if (process.env[k] !== undefined) env[k] = process.env[k];
   // The tests run the real bridge against the MOCK Streamer.bot, which the bridge refuses unless told (GRN-195: it acts only after a
   // genuine Hello); the cases that test that refusal pass GREENROOM_ALLOW_MOCK: '0'.
-  return { GREENROOM_ALLOW_MOCK: '1', DISCORD_BRIDGE_TOKENS: resolve(NO_INSTALL, 'tokens.json'), DISCORD_BRIDGE_CONFIG: resolve(NO_INSTALL, 'config.json'), ...env, ...extra };
+  return { GREENROOM_ALLOW_MOCK: '1', GREENROOM_INSTANCE: 'greenroom-mock', DISCORD_BRIDGE_TOKENS: resolve(NO_INSTALL, 'tokens.json'), DISCORD_BRIDGE_CONFIG: resolve(NO_INSTALL, 'config.json'), ...env, ...extra };
 }
 
 function startChild(script, readyText, extraEnv = {}) {
@@ -1616,12 +1619,14 @@ async function main() {
         check('[6b] discord-bridge-start.cs (BUNDLE from the environment) compiles', tb.ok, tb.out.slice(0, 400));
         if (tb.ok) {
           const base = resolve(cdir, 'sidecar-cases');
-          const mk = async (name, files, withModules) => { const d = resolve(base, name); await mkdir(d, { recursive: true }); for (const [f, t] of Object.entries(files)) await writeFile(resolve(d, f), t); if (withModules) await mkdir(resolve(d, 'node_modules'), { recursive: true }); return d; };
+          const mk = async (name, files, withModules) => { const d = resolve(base, name); await mkdir(d, { recursive: true }); if (name !== 'noprofile') await writeFile(resolve(d, 'bridge-profile.json'), '{}'); for (const [f, t] of Object.entries(files)) await writeFile(resolve(d, f), t); if (withModules) await mkdir(resolve(d, 'node_modules'), { recursive: true }); return d; };
           const go = (dir, env) => runExe(tb.exe, [], { ...process.env, TEST_BUNDLE: dir, ...(env || {}) });
           const none = await go(resolve(base, 'does-not-exist'));
           const empty = await go(await mk('empty', {}, false));
           const noMods = await go(await mk('nomods', { 'discord-bridge.mjs': 'process.exit(0);\n' }, false));
-          const already = await go(await mk('exit0', { 'discord-bridge.mjs': 'process.exit(0);\n' }, true));
+          const noProfile = await go(await mk('noprofile', { 'discord-bridge.mjs': 'process.exit(0);\n' }, true));
+          check('[6b] GRN-246: hidden launch requires a local profile', /WARN .*bridge-profile\.json/.test(noProfile.out) && /RESULT False/.test(noProfile.out), noProfile.out);
+          const already = await go(await mk('exit0', { 'discord-bridge.mjs': "process.exit(process.argv[2] === '--profile-dir=.' ? 0 : 4);\n" }, true));
           const failing = await go(await mk('exit3', { 'discord-bridge.mjs': 'process.exit(3);\n' }, true));
           const running = await go(await mk('stays', { 'discord-bridge.mjs': 'setTimeout(() => {}, 2600);\n' }, true));
           const slowRefusal = await go(await mk('late1', { 'discord-bridge.mjs': 'setTimeout(() => process.exit(1), 3000);\n' }, true)); // (a refusal after the 2 s window, like a guard port held by something else: ~5 s in the real bridge)
@@ -1908,10 +1913,12 @@ async function main() {
       let seq = 0;
       // One real bridge (token-less unless told otherwise) on a mock SB, with a watcher that keeps every payload it pushes.
       async function rig(opts = {}) {
-        const sb = opts.sb || await startMockWith({});
+        const sb = opts.sb || await startMockWith(opts.refuseSubscription ? { SB_SUBSCRIBE: 'error' } : {});
         const n = ++seq;
         const guardPort = opts.guardPort || await freePort();
-        const env = { SB_WS_URL: sb.url, DISCORD_BRIDGE_CONFIG: resolve(s12, `cfg${n}.json`), DISCORD_BRIDGE_TOKENS: resolve(s12, `tok${n}.json`),
+        const env = { SB_WS_URL: sb.url,
+          DISCORD_BRIDGE_CONFIG: opts.share?.env.DISCORD_BRIDGE_CONFIG || resolve(s12, `cfg${n}.json`),
+          DISCORD_BRIDGE_TOKENS: opts.share?.env.DISCORD_BRIDGE_TOKENS || resolve(s12, `tok${n}.json`),
           GREENROOM_GUARD_PORT: String(guardPort), GREENROOM_TEST_HOOKS: '1', GREENROOM_LOOSE_IDS: '1', ...(opts.env || {}) };
         if (opts.token) await writeFile(env.DISCORD_BRIDGE_TOKENS, JSON.stringify({ botToken: opts.token, enabled: false }));
         if (opts.tokData !== undefined) await writeFile(env.DISCORD_BRIDGE_TOKENS, opts.tokData); // a string or a Buffer, written as it is
@@ -1978,11 +1985,11 @@ async function main() {
       // holdHelloMs delays the next Hello (an outage), dropAll(code) closes every gateway socket, restDelay['<url part>'] = ms delays a
       // REST answer, `users` answers GET /users/:id; everything else is Unknown Channel / Unknown Guild (the guilds that exist came with
       // GUILD_CREATE). Sprint 13b's gateway cases (re-identify, resume, leave while reconnecting) run on the same mock.
-      async function mockDiscord({ guild, users = {} }) {
+      async function mockDiscord({ guild, users = {}, channels = {} }) {
         const socks = new Set();
         // gatewayFailNext: the next N REST lookups of the gateway URL (the first thing a login does) answer gatewayStatus (after gatewayDelay ms)
         // instead of the URL; gatewayHits counts them; connections counts gateway sockets accepted.
-        const st = { authSeen: [], identifies: 0, resumes: 0, ops4: [], holdHelloMs: 0, seq: 0, restDelay: {}, gatewayFailNext: 0, gatewayStatus: 500, gatewayDelay: 0, gatewayHits: 0, connections: 0, omitGuildInReady: false };
+        const st = { authSeen: [], channelRequests: [], identifies: 0, resumes: 0, ops4: [], holdHelloMs: 0, seq: 0, restDelay: {}, gatewayFailNext: 0, gatewayStatus: 500, gatewayDelay: 0, gatewayHits: 0, connections: 0, omitGuildInReady: false };
         const send = (ws, t, d) => { try { ws.send(JSON.stringify({ op: 0, t, s: ++st.seq, d })); } catch { /* gone */ } };
         const gw = new WebSocketServer({ port: 0, host: '127.0.0.1' });
         const me = guild().members.find((m) => m.user.bot).user;
@@ -2012,8 +2019,11 @@ async function main() {
             return res.end(JSON.stringify({ message: st.gatewayStatus === 401 ? '401: Unauthorized' : 'mock gateway failure', code: 0 }));
           }
           if (/gateway\/bot/.test(req.url)) return res.end(JSON.stringify({ url: `ws://127.0.0.1:${gw.address().port}`, shards: 1, session_start_limit: { total: 1000, remaining: 1000, reset_after: 1000, max_concurrency: 1 } }));
+          const target = /\/channels\/(\d+)/.exec(req.url)?.[1];
+          if (target) st.channelRequests.push(target);
           const slow = Object.keys(st.restDelay).find((k) => req.url.includes(k));
           if (slow) await nap(st.restDelay[slow]);
+          if (target && channels[target]) return res.end(JSON.stringify(channels[target]));
           const um = /\/users\/(\d+)/.exec(req.url);
           if (um && users[um[1]]) return res.end(JSON.stringify(users[um[1]]));
           res.statusCode = 404;
@@ -2029,6 +2039,7 @@ async function main() {
         });
       }
       try {
+        await verifyVoicePolicy({ rig, DF, mockDiscord, check, until, nap });
         // hb / stopped / bridgeVersion, and the heartbeat (GRN-129)
         const a = await rig();
         const first = a.got[0] || {};
@@ -2175,23 +2186,33 @@ async function main() {
         const lvUp = await until(() => /Connected to Streamer.bot/.test(lv.out), 8000);
         check('GRN-110: a guard holder that drops the connection without a banner and then frees the port (another build asked it to quit) is not mistaken for a foreign program: the bridge takes the port and runs', lvUp && lv.code === null, JSON.stringify({ code: lv.code, out: lv.out.slice(-250) }));
         lv.close(); try { leaving.close(); } catch { /* closed */ }
-        const old = await rig({ env: { GREENROOM_BRIDGE_VERSION: '1.0.9' } });
-        const neu = await rig({ sb: old.sb, guardPort: old.guardPort, env: { GREENROOM_BRIDGE_VERSION: '1.0.10' }, noWait: true });
+        const old = await rig({ cfgText: '{"favorites":[]}', env: {
+          GREENROOM_BRIDGE_VERSION: '1.0.9', GREENROOM_TIMING: JSON.stringify({ writeDelayMs: 1650 }),
+        } });
+        old.cmd('favorite-add', JSON.stringify({ name: 'Last write', serverId: '900', channelId: '911' }));
+        const inFlight = await until(() => existsSync(old.env.DISCORD_BRIDGE_CONFIG + '.tmp'), 2000);
+        const neu = await rig({ share: old, sb: old.sb, guardPort: old.guardPort, env: { GREENROOM_BRIDGE_VERSION: '1.0.10' }, noWait: true });
         const oldGone = await old.exited(8000);
         const neuUp = await until(() => /Connected to Streamer.bot/.test(neu.out), 8000);
         check('GRN-110: a newer build (1.0.10) replaces an older one (1.0.9: numeric, not text order): the old one quits cleanly and the new one runs', oldGone && old.code === 0 && neuUp && neu.code === null && /taking over|replac/i.test(neu.out), JSON.stringify({ oldGone, oldCode: old.code, neuCode: neu.code, out: neu.out.slice(-200) }));
-        const same = await rig({ sb: old.sb, guardPort: old.guardPort, env: { GREENROOM_BRIDGE_VERSION: '1.0.9' }, noWait: true });
+        const replacement = await neu.waitFor((p) => p.bridgeVersion === '1.0.10');
+        const stoppedAt = old.got.findIndex((p) => p.stopped && p.bridgeVersion === '1.0.9');
+        const firstNew = old.got.findIndex((p) => p.bridgeVersion === '1.0.10');
+        check('C34/64: takeover waits for the previous stopped frame and queued config save', inFlight &&
+          stoppedAt >= 0 && firstNew > stoppedAt && replacement?.favorites.some((f) => f.name === 'Last write'),
+          JSON.stringify({ inFlight, stoppedAt, firstNew }));
+        const same = await rig({ share: old, sb: old.sb, guardPort: old.guardPort, env: { GREENROOM_BRIDGE_VERSION: '1.0.9' }, noWait: true });
         const sameGone = await same.exited(6000);
         check('GRN-110: a build that is older than the one running exits 0 and says so; the running one is left alone', sameGone && same.code === 0 && neu.code === null && /already running|newer|same version/i.test(same.out), JSON.stringify({ sameGone, code: same.code, out: same.out.slice(-200) }));
-        const equal = await rig({ sb: old.sb, guardPort: old.guardPort, env: { GREENROOM_BRIDGE_VERSION: '1.0.10' }, noWait: true });
+        const equal = await rig({ share: old, sb: old.sb, guardPort: old.guardPort, env: { GREENROOM_BRIDGE_VERSION: '1.0.10' }, noWait: true });
         const equalGone = await equal.exited(6000);
         check('GRN-110: a build of the SAME version as the one running exits 0 and says so (a double launch is harmless)', equalGone && equal.code === 0 && neu.code === null && /already running/i.test(equal.out), JSON.stringify({ equalGone, code: equal.code }));
         old.close(); neu.close(); same.close(); equal.close();
         // two newer builds start at once: one takes over, the other finds it running and exits 0 (it does not tell the user to kill node.exe)
         const holder = await rig({ env: { GREENROOM_BRIDGE_VERSION: '1.0.1' } });
         const [n1, n2] = await Promise.all([
-          rig({ sb: holder.sb, guardPort: holder.guardPort, env: { GREENROOM_BRIDGE_VERSION: '1.0.10' }, noWait: true }),
-          rig({ sb: holder.sb, guardPort: holder.guardPort, env: { GREENROOM_BRIDGE_VERSION: '1.0.11' }, noWait: true }),
+          rig({ share: holder, sb: holder.sb, guardPort: holder.guardPort, env: { GREENROOM_BRIDGE_VERSION: '1.0.10' }, noWait: true }),
+          rig({ share: holder, sb: holder.sb, guardPort: holder.guardPort, env: { GREENROOM_BRIDGE_VERSION: '1.0.11' }, noWait: true }),
         ]);
         await holder.exited(8000);
         await nap(9000);
@@ -3618,6 +3639,12 @@ async function main() {
           {
             const t = await rig();
             const probeUp = await runNode(['sidecar/guard-probe.mjs', '--guard-port=' + t.guardPort]);
+            const silent = createServer((sock) => sock.on('error', () => {}));
+            await new Promise((r) => silent.listen(0, '127.0.0.1', r));
+            try {
+              const legacy = await runNode(['sidecar/guard-probe.mjs', '--guard-port=' + silent.address().port]);
+              check('C43: a silent legacy guard still blocks installation', legacy.code === 0);
+            } finally { silent.close(); }
             const closed = await freePort();
             const probeDown = await runNode(['sidecar/guard-probe.mjs', '--guard-port=' + closed]);
             check('GRN-190: guard-probe.mjs exits 0 when a Greenroom bridge answers on the guard port and 1 when nothing does (the launcher uses it to refuse an install under a running bridge)', probeUp.code === 0 && probeDown.code === 1, JSON.stringify({ up: probeUp.code, down: probeDown.code }));
@@ -3626,7 +3653,9 @@ async function main() {
             let depth = 0, inBlock = false;
             for (const line of bat) { if (depth > 0 && /%~dp0/.test(line)) inBlock = true; depth += (line.match(/\(\s*$/g) || []).length; if (/^\s*\)/.test(line)) depth = Math.max(0, depth - 1); }
             const batText = bat.join('\n');
-            check('GRN-190: the launcher has no %~dp0 inside a ( ) block (a ")" in its folder name would end the block), probes the guard before npm ci, treats a failing npm ci as a failure and writes the stored lock copy only after it worked', !inBlock && /guard-probe\.mjs[^\n]*&& goto running/.test(batText) && /call npm ci[^\n]*\|\| goto npmfail/.test(batText) && batText.indexOf('call npm ci') < batText.indexOf('copy /y package-lock.json') && /if errorlevel 1 goto nocd/.test(batText), JSON.stringify({ inBlock }));
+            check('GRN-190: the batch file checks dependencies and launches with the same fixed profile, even in a folder containing a parenthesis',
+              !inBlock && /guard-probe\.mjs --prepare --profile-dir=\. \|\| goto failed/.test(batText) &&
+              /discord-bridge\.mjs --profile-dir=\. \|\| goto failed/.test(batText) && /if errorlevel 1 goto nocd/.test(batText), JSON.stringify({ inBlock }));
           }
 
           // ── tokens (GRN-77, 92, 18, 68) and the canary (GRN-179) ──
@@ -3799,7 +3828,7 @@ async function main() {
           console.log('\n[8f] Streamer.bot Hello and password: the bridge serves a genuine Hello only, authenticates when asked, repeats it on reconnect, and the password stays out of every frame and log');
           const PW = 'sbpw-' + Date.now().toString(36) + '-canary-Zq7';
           const T = JSON.stringify({ sbHelloMs: 700 }); // (a shorter wait for a Hello that does not come)
-          const noMock = { GREENROOM_ALLOW_MOCK: '0', GREENROOM_TIMING: T };
+          const noMock = { GREENROOM_ALLOW_MOCK: '0', GREENROOM_TIMING: T, GREENROOM_INSTANCE: 'Streamer.bot' };
           const mockOutOf = (sb) => { const o = { text: '' }; sb.child.stdout.setEncoding('utf8'); sb.child.stdout.on('data', (d) => { o.text += d; }); return o; };
           // (A) the peer says it is the mock: not served, unless GREENROOM_ALLOW_MOCK=1
           {
@@ -3830,13 +3859,13 @@ async function main() {
             const first = await b.waitFor(() => true, 6000);
             check('[8f] GRN-195: a Hello that is not the mock\'s is served: the bridge subscribes and pushes its state', !!first && /Connected to Streamer\.bot/.test(b.out), b.out.slice(-200));
           }
-          // (C) no Hello at all: no subscribe, unless GREENROOM_ALLOW_MOCK=1 (then as before)
-          {
-            const c = await rig({ sb: await startMockWith({ SB_HELLO: 'none' }), env: noMock, noWait: true });
-            await nap(2200);
-            const c2 = await rig({ sb: await startMockWith({ SB_HELLO: 'none' }), env: { GREENROOM_TIMING: T } }); // (the tests' default: GREENROOM_ALLOW_MOCK=1)
-            const carried = await c2.waitFor(() => true, 6000);
-            check('[8f] GRN-06/195: a server that sends no Hello is not subscribed to ("no Streamer.bot Hello"), unless GREENROOM_ALLOW_MOCK=1, when the bridge carries on as before', /no Streamer\.bot Hello within/.test(c.out) && c.got.length === 0 && !!carried, JSON.stringify({ out: c.out.slice(-200), got: c.got.length, carried: !!carried }));
+          // Silence cannot prove identity, including in mock mode.
+          for (const env of [noMock, { GREENROOM_TIMING: T }]) {
+            const c = await rig({ sb: await startMockWith({ SB_HELLO: 'none' }), env, noWait: true });
+            const timedOut = await until(() => /no Streamer\.bot Hello within/.test(c.out), 4000);
+            check('[8f] GRN-06/195: no Hello means no subscription, including with mocks allowed',
+              timedOut && c.got.length === 0, c.out.slice(-200));
+            c.close();
           }
           // (D) a password: the handshake, the canary, reconnect
           {
@@ -3938,10 +3967,12 @@ async function main() {
       }
     }
 
+    await verifyBridgeProfile(check);
     } // end of the sidecar sections ([7], [8], [8b])
 
     // ── 8g. the join schedule: the window rule and the saved setting (the bridge cases are in the [8d] block, which has the mock Discord) ──
     console.log('\n[8g] join schedule: the window rule and the saved setting');
+    verifySchedule(check);
     // [8g-unit-begin]
     {
       let S = null, ST = null;
