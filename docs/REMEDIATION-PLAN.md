@@ -295,13 +295,23 @@ Resolve or record a decision for the remaining historical review items against t
 
 #### GRN-251 · Separate test output from the tree under inspection · Low
 
-[`verify-render.mjs`](../verify-render.mjs) (lines 316, 548 and 570) and [`verify.mjs`](../verify.mjs#L4290-L4462)
+[`verify-render.mjs`](../verify-render.mjs) (lines 316, 548 and 570) and [`verify.mjs`](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/verify.mjs#L4290-L4462)
 
 With two suites sharing a checkout, a render screenshot appeared during the backup test’s root inventory. The file assertion failed even though the screenshot came from the other suite. Repeating the Node suite from a separate tree with the same locks passed all 619 checks.
 
 Run serially in a clean tree or use independent workspaces. Give screenshots and temporary files a dedicated output path. Keep the backup write assertion.
 
-- [ ] Run both suites from clean, independent trees and prove that an unintended backup in the project root still fails the check. Report errors and skips separately.
+- [x] Run both suites from clean, independent trees and prove that an unintended backup in the project root still fails the check. Report errors and skips separately.
+
+**Verified in Sprint 28.** [Node, browser and C# results](../tools/verification.mjs) separate assertions, caught errors and incomplete coverage. The browser creates an output folder outside the tree. Node uses private scratch files. With the real backup checks in a disposable copy, an injected root backup failed exactly the inventory check. Pointing the CLI at a mismatched mock failed exactly the unique-save check. The matching case passed. An injected rename failure kept the previous snapshot intact.
+
+The first Sprint 29 archive exposed an early read in the bridge recovery test. With a delayed disk the second write could clear the warning while the third was still in flight. Twice the test read two favorites, then all three appeared in order. The test now keeps the path blocked through both failures and checks the complete ordered list and selected channel after recovery.
+
+Cold starts also affected two deadlines. The silent guard test now requires an actual connection and times exit from that contact. The password diagnostics wait for the corresponding refusal before checking the output or measuring silence. The quiet-peer checks require a real connection attempt from the test child, including a reconnect when the listener is down. These changes only affect the test harness.
+
+The [process tests](../tools/verify-harness.mjs) exercise crashes, missing output, a bad working directory, skips and timeouts. The [mutation runner](../tools/mutation/README.md) requires the same assertion in the same suite for confirmation. It contains terminated processes’ temporary files within the run directory. The first run on Windows now starts from the same path as later runs. Ten stale patches were updated, including three after Sprint 27. All 90 active patches apply and parse. This count measures patch validity only.
+
+**Earlier review.** C4–5, C7–8, C14, C16–17, C52, C68–70 and C72–74 are covered here. Both compile paths respect the selected compiler. Setup works from Windows PowerShell. The notes clarify the first Save, the poll target, the guest directory check and the versions needed. The mixed-case URL check from PR #5 verifies the redirect independently of filesystem case sensitivity.
 
 ### Sprint 29 · Prepare a reproducible release
 
@@ -370,8 +380,8 @@ Keep the earlier review numbers separate from the GRN inventory. These results a
 | C13 | [The backup schema](../control/backup-format.js) comes from the shared revision module. | Verified in Sprint 25. Both paths reject a newer configuration. |
 | C30 and the duplicate-key PR #9 comments | **High.** With an edit focused, reversing two case-only or identical labels sent the changed name to the other guest despite distinct Discord IDs. The ordinary-label control passed. | Verified in Sprint 23. Reordered edits kept the guest ID and display name together. Ambiguous edits produced no write. |
 | C22 and C23 | **Medium.** A typed draft survived a normal reload, appeared on another populated profile and disappeared on an empty replay. A duplicate-key draft also disappeared beside a curated entry after reload. | Sprint 23 verified per-profile draft storage and recovery after an empty sync. Sprint 27 keeps a conflicting draft separate. The operator can edit, complete or confirm discarding just the draft. Discarding it preserves the saved guest and ignore list without sending a push. |
-| C4, C8, C17 | The C# harness exercised 26,042 inputs. The older changelog says 26,036. [One nudge assertion](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/verify.mjs#L784) passes a literal true. [The environment test](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/verify.mjs#L4267-L4284) checks a forbidden destination and a truthy process result. | In Sprint 28, check both quiet and working frames. Assert a successful save of a unique fixture from the intended mock and no contact with the excluded endpoint. Correct the count. |
-| C68 | Replaying a caught suite exception twice through the [mutation runner](../tools/mutation/run.mjs#L130-L156) classified it as `KILLED` both times. | In Sprint 28, separate assertion failures, suite exceptions, startup failures, skips and timeouts. A repeated exception must never count as a confirmed kill. Revisit the seven pre-existing patches that no longer apply (M07, M13, M14, M17a, M17b, M18, M52). |
+| C4, C8, C17 | The C# harness exercised 26,042 inputs. The older changelog says 26,036. [One nudge assertion](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/verify.mjs#L784) passes a literal true. [The environment test](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/verify.mjs#L4267-L4284) checks a forbidden destination and a truthy process result. | Sprint 28 verifies a quiet and working director, the saved room and instance from the intended mock, and zero connections to the excluded listener. The count is corrected. |
+| C68 | Replaying a caught suite exception twice through the [mutation runner](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/tools/mutation/run.mjs#L130-L156) classified it as `KILLED` both times. | Sprint 28 separates these outcomes. Repeated exceptions are errors. M07, M13, M14, M17a, M17b, M18 and M52 were rechecked along with M28, M28b and M32. |
 
 ## Release and off-air checks
 

@@ -12,7 +12,7 @@ Streamer.bot is the entire bus — there is no other server.
 // Subscribe — lowercase 'general' is this project's convention for the event-source key, though delivered
 // events carry a capitalized source 'General'. Streamer.bot 1.0.7 matches the key case-insensitively (any
 // casing is accepted); events are delivered only to clients that subscribed, so a client that never
-// subscribed receives nothing (a common blank-overlay cause). The mock lowercases keys (since Sprint 4a).
+// subscribed receives nothing (a common blank-overlay cause). The mock lowercases keys (since 1.0.37).
 { "request": "Subscribe", "id": "1", "events": { "general": ["Custom"] } }
 // The two director pages also include "obs": ["StreamingStopped"] in events.
 // Streamer.bot's documented reply is flat: { "status": "ok", "id": "1", "events": {…} }

@@ -26,7 +26,8 @@
 // Requires a Chromium channel on the machine (system Edge/Chrome):
 //   npm install            (playwright-core is a pinned devDependency)
 // External hosts (vdo.ninja, Discord CDN) are route-blocked — we assert iframe/img
-// URL assembly and classes, never remote content. Screenshots (gitignored):
+// URL assembly and classes, never remote content. Screenshots go in a fresh folder
+// under GREENROOM_TEST_OUTPUT or the system temp directory:
 // roster-check.png, control-check.png, nameplate-check.png.
 
 import { spawn } from 'node:child_process';
@@ -38,6 +39,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { chromium } from 'playwright-core';
+import { results, screenshotDirectory } from './tools/verification.mjs';
 import { verifyDisplayRender } from './tools/verify-display-render.mjs';
 import { verifyProfileRender } from './tools/verify-profile-render.mjs';
 import { verifyRoleRender } from './tools/verify-role-render.mjs';
@@ -48,8 +50,8 @@ const WS_PORT = Number(process.env.SB_WS_PORT) || 8082;
 const BASE = `http://127.0.0.1:${HTTP_PORT}`;
 const MOCK_DIRECTOR = `${BASE}/mock/vdo-director.html`;
 
-let passed = 0, failed = 0;
-const check = (n, ok, d) => { ok ? passed++ : failed++; console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${n}${!ok && d ? ' — ' + d : ''}`); };
+const report = results();
+const { check } = report;
 
 // opts: { httpPort, wsPort, env } — extra mock instances (the R7 sync-guard
 // scenarios) run on their own off-default ports with their own test options.
@@ -218,6 +220,8 @@ async function main() {
     const MSG_REPLACE = /has not returned your saved config/;
 
     if (!ONLY) {
+      const shots = screenshotDirectory(__dirname);
+      console.log('  screenshot folder → ' + shots);
     // ── R1: guest slot auto-follow through the REAL production loop ────────────
     console.log('[R1] guest slot: webcam URL assembly + leave + REJOIN swap (auto-follow)');
     const guestPage = await newPage(browser, { width: 640, height: 360 });
@@ -315,7 +319,7 @@ async function main() {
     check("directory override labels the streamer chip ('Ashe of Outland')", label === 'Ashe of Outland', label);
     const rawLabel = await rosterPage.evaluate(() => document.querySelector('.member[data-uid="200000000000000001"] .name')?.textContent);
     check("no directory entry → live username ('Guest One')", rawLabel === 'Guest One', rawLabel);
-    await rosterPage.screenshot({ path: resolve(__dirname, 'roster-check.png') });
+    await rosterPage.screenshot({ path: resolve(shots, 'roster-check.png') });
 
     const noLabels = await newPage(browser, { width: 900, height: 240 });
     await noLabels.goto(`${BASE}/overlay/discord-roster.html?labels=0&sbport=${WS_PORT}`, { waitUntil: 'load' });
@@ -547,7 +551,7 @@ async function main() {
     check('unticking "auto-add guests" pushes directoryAutoAdd:false', !!untickPushed);
     await ctrlPage.check('#dirAutoAdd');
 
-    await ctrlPage.screenshot({ path: resolve(__dirname, 'control-check.png'), fullPage: true });
+    await ctrlPage.screenshot({ path: resolve(shots, 'control-check.png'), fullPage: true });
     await ctrlPage.close();
 
     // ── R6: nameplates — standalone page, rotator, no-fallback, hide toggle ─────
@@ -569,7 +573,7 @@ async function main() {
       await npPage.evaluate(() => document.querySelector('.np-plate')?.outerHTML?.slice(0, 200)));
     const rotated = await wait(npPage, () => (document.querySelector('.np-rot')?.textContent || '').includes('@alpha.bsky'), null, 9000);
     check('social rotator advances to the second handle (5 s cycle)', rotated);
-    await npPage.screenshot({ path: resolve(__dirname, 'nameplate-check.png') });
+    await npPage.screenshot({ path: resolve(shots, 'nameplate-check.png') });
     await npPage.close();
 
     const npPage2 = await newPage(browser, { width: 420, height: 120 });
@@ -5585,10 +5589,8 @@ async function main() {
       await verifyRoleRender({ browser, startExtra, newPage, slot, check, sleep });
     }
 
-    console.log('  screenshots → roster-check.png, control-check.png, nameplate-check.png');
   } catch (err) {
-    failed++;
-    console.log('\n  ERROR ' + ((err && err.stack) || err));
+    report.error(err);
   } finally {
     if (prod) prod.close();
     if (browser) { try { await browser.close(); } catch {} }
@@ -5599,8 +5601,7 @@ async function main() {
     if (scratch) { try { rmSync(scratch, { recursive: true, force: true }); } catch {} }
   }
 
-  console.log(`\n${failed === 0 ? 'ALL GREEN' : 'FAILURES'}: ${passed} passed, ${failed} failed`);
-  process.exit(failed === 0 ? 0 : 1);
+  process.exit(report.finish());
 }
 
-main();
+main().catch((err) => { report.error(err); process.exit(report.finish()); });

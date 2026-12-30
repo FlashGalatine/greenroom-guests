@@ -7,7 +7,7 @@
 //      references, so an action that compiles here compiles in Streamer.bot's editor;
 //   2. what each action broadcasts and caches, and in what order, is checked frame by frame;
 //   3. the push actions' strict JSON-object validator is fuzzed against JSON.parse.
-// It skips (exit 0) when csc.exe is not found. Optional environment:
+// Missing compiler or serializer produces an incomplete run (exit 3). Environment:
 //   GREENROOM_CSC                  path to csc.exe
 //   GREENROOM_NEWTONSOFT_DLL       Streamer.bot's Newtonsoft.Json.dll (from its install folder): frames are then
 //                                  parsed and re-serialised the way Streamer.bot's WebsocketBroadcastJson does it
@@ -21,24 +21,24 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync, copyFileS
 import { tmpdir } from 'node:os';
 import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findCompiler, results } from './tools/verification.mjs';
 import { fuzzRows } from './tools/cs-harness/fuzz.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-let passed = 0, failed = 0;
-const check = (n, ok, d) => { ok ? passed++ : failed++; console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${n}${!ok && d ? ' — ' + d : ''}`); };
+const report = results();
+const { check } = report;
 
-const CSC = [process.env.GREENROOM_CSC, 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe', 'C:\\Windows\\Microsoft.NET\\Framework\\v4.0.30319\\csc.exe']
-  .filter(Boolean).find((p) => existsSync(p));
+const CSC = findCompiler();
 if (!CSC) {
-  console.log('verify:cs skipped: csc.exe (the .NET Framework 4.x C# compiler) was not found. Set GREENROOM_CSC to its path to run it.');
-  process.exit(0);
+  report.skip('Missing .NET Framework compiler. Set GREENROOM_CSC to csc.exe.');
+  process.exit(report.finish());
 }
-const NEWTONSOFT_DLL = process.env.GREENROOM_NEWTONSOFT_DLL && existsSync(process.env.GREENROOM_NEWTONSOFT_DLL) ? process.env.GREENROOM_NEWTONSOFT_DLL : '';
-if (process.env.GREENROOM_NEWTONSOFT_DLL && !NEWTONSOFT_DLL) console.log('WARNING: GREENROOM_NEWTONSOFT_DLL is set but that file does not exist, so the Newtonsoft checks are skipped.');
+const dll = process.env.GREENROOM_NEWTONSOFT_DLL;
+const NEWTONSOFT_DLL = dll && existsSync(dll) ? resolve(dll) : '';
 let PRIVATE_LABELS = [];
 if (process.env.GREENROOM_PRIVATE_LABELS) {
   try { PRIVATE_LABELS = JSON.parse(readFileSync(process.env.GREENROOM_PRIVATE_LABELS, 'utf8')).filter((x) => typeof x === 'string'); } catch {}
-  if (!PRIVATE_LABELS.length) console.log('WARNING: GREENROOM_PRIVATE_LABELS is set but gave no labels (a missing file, bad JSON, or not an array of strings), so no private label is checked.');
+  if (!PRIVATE_LABELS.length) report.skip('GREENROOM_PRIVATE_LABELS did not provide an array of labels.');
 }
 
 const ACTIONS = [['vdo-push', 'Act_VdoPush'], ['vdo-sync', 'Act_VdoSync'], ['discord-voice-push', 'Act_DiscordVoicePush']];
@@ -144,6 +144,7 @@ async function main() {
     const hasNewtonsoft = /newtonsoft=1/.test(caps);
     console.log(`  (Newtonsoft round trip ${hasNewtonsoft ? 'ON' : 'off: set GREENROOM_NEWTONSOFT_DLL to enable'}; ${PRIVATE_LABELS.length} private label(s))`);
 
+    if (!hasNewtonsoft) report.skip('Serializer coverage requires GREENROOM_NEWTONSOFT_DLL.');
     if (hasNewtonsoft) {
       // Positive controls. The label checks below send the state as a string field, which Newtonsoft never parses, so they
       // would pass for ANY label. Here the same payload goes out the OLD way (nested in the frame): it must be rewritten, or
@@ -324,7 +325,6 @@ async function main() {
   } finally {
     await cleanup();
   }
-  console.log(`\n${failed === 0 ? 'ALL GREEN' : 'FAILURES'}: ${passed} passed, ${failed} failed`);
-  process.exit(failed === 0 ? 0 : 1);
+  process.exit(report.finish());
 }
-main().catch((e) => { try { child && child.kill(); } catch {} try { rmSync(tmp, { recursive: true, force: true }); } catch {} console.log('\n  ERROR ' + ((e && e.stack) || e)); process.exit(1); });
+main().catch((e) => { try { child && child.kill(); } catch {} try { rmSync(tmp, { recursive: true, force: true }); } catch {} report.error(e); process.exit(report.finish()); });

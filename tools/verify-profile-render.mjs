@@ -31,7 +31,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
     await p.keyboard.press('Tab');
   };
 
-  async function withProfile(run, { min = false, pin = 'Bot A', initial = update(baseConfig()), defer = false, password = false, drop = false, fixed = false } = {}) {
+  async function withProfile(scenario, run, { min = false, pin = 'Bot A', initial = update(baseConfig()), defer = false, password = false, drop = false, fixed = false } = {}) {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(server, 'listening');
     const page = await newPage(browser, { width: 1100, height: 920 }, fixed ? base + '/mock/vdo-director.html?fixed=1' : true);
@@ -63,7 +63,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
       await open();
       if (!await until(() => connections.length)) throw Error('Missing synthetic connection');
       await run(page, peer, connections, open);
-      check('Profiles: no uncaught error on ' + (min ? 'director-min' : 'the dock'), errors.length === 0, errors.join(', '));
+      check('Profiles: no uncaught error on ' + (min ? 'director-min' : 'the dock'), errors.length === 0, errors.join(', '), scenario);
     } finally {
       await page.close();
       for (const ws of server.clients) ws.terminate();
@@ -73,7 +73,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
 
   // A backup travels outside localStorage. Check the file, and the socket
   // that is still current when an asynchronous file picker finishes.
-  await withProfile(async (p, peer, sockets) => {
+  await withProfile('backup ownership', async (p, peer, sockets) => {
     await until(async () => await room(p) === 'sampleA');
     const dialogs = [];
     p.on('dialog', async (d) => { dialogs.push([d.type(), d.message()]); await d.accept(); });
@@ -125,7 +125,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
       reading && back && await room(p) === 'after' && !pushes(sockets[1]?.requests || []).length);
   }, { password: true });
 
-  await withProfile(async (p, peer, sockets) => {
+  await withProfile('foreign profile', async (p, peer, sockets) => {
     await until(async () => await room(p) === 'sampleA');
     Object.assign(peer, { name: 'Bot B', reply: update(baseConfig({ room: 'sampleB', rev: 500 })) });
     sockets[0].ws.close();
@@ -161,7 +161,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
   // before an interrupted write. Only the next real roster may repair it.
   for (const persisted of [false, true]) {
     const seed = baseConfig({ enabled: true, alwaysOnDirector: 'director-min' });
-    await withProfile(async (p, peer, sockets) => {
+    await withProfile('interrupted push ' + (persisted ? 'saved' : 'lost'), async (p, peer, sockets) => {
       const pushed = await until(() => pushes(sockets[0].requests).length, 13000);
       const first = pushes(sockets[0].requests)[0];
       if (!pushed || first.slots[0].streamID !== 'aaa111') throw Error('Missing first director push');
@@ -185,7 +185,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
   }
 
   for (const writer of ['other', 'backup']) {
-    await withProfile(async (p, peer, sockets) => {
+    await withProfile('offline draft vs ' + writer, async (p, peer, sockets) => {
       await until(async () => await room(p) === 'sampleA');
       Object.assign(peer, { defer: true, reply: update(baseConfig({ writer, rev: 399, room: 'otherRoom',
         directory: [{ vdoLabel: 'BRAVO', displayName: 'NewGuest' }] })) });
@@ -204,7 +204,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
     });
   }
 
-  await withProfile(async (p, peer, sockets) => {
+  await withProfile('repeated empty sync', async (p, peer, sockets) => {
     await until(() => p.evaluate(() => !document.querySelector('main').inert));
     peer.defer = true;
     sockets[0].ws.close();
@@ -226,7 +226,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
 
   for (const min of [false, true]) {
     const title = min ? 'minimal director' : 'dock';
-    await withProfile(async (p, peer, sockets) => {
+    await withProfile('delayed hello', async (p, peer, sockets) => {
       const a = sockets[0];
       await sleep(1220); // exceed the legacy no-Hello fallback
       emit(a.ws, update(baseConfig({ enabled: true })));
@@ -251,7 +251,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
     }, { min, defer: true, password: true });
 
     const seed = baseConfig({ enabled: true, alwaysOnDirector: min ? 'director-min' : '' });
-    await withProfile(async (p, peer, sockets) => {
+    await withProfile('interleaved replies', async (p, peer, sockets) => {
       const started = await until(async () => (await frame(p)).includes('sampleA'));
       Object.assign(peer, { name: 'Bot B', defer: true, reply: null });
       sockets[0].ws.close();
@@ -283,7 +283,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
     }, { min, initial: update(seed) });
   }
 
-  await withProfile(async (p, peer, sockets, open) => {
+  await withProfile('switch profile', async (p, peer, sockets, open) => {
     await until(async () => await room(p) === 'sampleA');
     await p.click('#btnDirAdd');
     await p.keyboard.type('PrivateDraft');
@@ -312,7 +312,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
       { vdoLabel: kind === 'ordinary' ? 'Beta' : kind === 'case twins' ? 'alpha' : 'ALPHA',
         displayName: ambiguous ? 'Upper' : 'Lower', discordUserId: ambiguous ? '' : '902' },
     ];
-    await withProfile(async (p, peer, sockets) => {
+    await withProfile('held room ' + kind, async (p, peer, sockets) => {
       const field = p.locator('.vdo-dir-display').first();
       await field.click();
       await field.fill('Updated');
@@ -336,7 +336,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
     }, { initial: update(baseConfig({ directory })) });
   }
 
-  await withProfile(async (p, peer, sockets) => {
+  await withProfile('first peer', async (p, peer, sockets) => {
     await until(async () => await room(p) === 'sampleA');
     peer.name = 'Bot B';
     sockets[0].ws.close();
@@ -345,7 +345,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
     check('GRN-238: an unconfigured page remembers its first named peer across reconnects', changed && !sockets[1].requests.length);
   }, { pin: null });
 
-  await withProfile(async (p, peer, sockets) => {
+  await withProfile('refused subscription', async (p, peer, sockets) => {
     peer.refuse = true;
     hello(sockets[0].ws, 'Bot A');
     await until(() => sockets[0].requests.length);
@@ -358,7 +358,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
       await until(async () => sockets.length === 2 && await room(p) === 'sampleA'));
   }, { defer: true });
 
-  await withProfile(async (p, peer, sockets) => {
+  await withProfile('declined mirror', async (p, peer, sockets) => {
     await until(() => action(sockets[0].requests, 'VDO Sync').length);
     await p.waitForTimeout(1350);
     const replies = [false, true];
@@ -370,7 +370,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
       pushed && !replies.length && !pushes(sockets[0].requests)[0].slots[0].mirror);
   }, { pin: null, initial: null });
 
-  await withProfile(async (p) => {
+  await withProfile('worker fallback', async (p) => {
     const result = await p.evaluate(async () => {
       const NativeWorker = window.Worker;
       let starts = 0, stops = 0;
@@ -402,7 +402,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
       result.fallback && !result.stale && result.starts === 2 && result.stops === 2 && result.quiet, JSON.stringify(result));
   });
 
-  await withProfile(async (p, peer, sockets, open) => {
+  await withProfile('verified form', async (p, peer, sockets, open) => {
     await until(async () => await room(p) === 'sampleA');
     const owners = () => p.evaluate(() => Object.keys(sessionStorage).filter((k) => k.startsWith('greenroom.roleSession.')).map((k) => sessionStorage.getItem(k)));
     const a = await owners();
@@ -422,7 +422,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
       await room(p) === '' && !(await names(p)).length && !sockets[2].requests.length);
   });
 
-  await withProfile(async (p, peer, sockets) => {
+  await withProfile('pending bridge setting', async (p, peer, sockets) => {
     await until(async () => await room(p) === 'sampleA');
     const voice = { type: 'discord:voice:update', discordVoice: { users: {}, settings: { accent: 'cyan' } } };
     emit(sockets[0].ws, voice);
@@ -441,7 +441,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
       JSON.parse(commands()[0].args.value).accent === 'magenta' && await status(p) === 'SB: connected');
   });
 
-  await withProfile(async (p, peer, sockets) => {
+  await withProfile('private recovery', async (p, peer, sockets) => {
     await until(async () => await room(p) === 'sampleA');
     sockets[0].ws.close();
     await until(async () => /offline/i.test(await status(p)));
@@ -460,7 +460,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
     check('GRN-238: a new, lower revision is valid after an authoritative empty', await until(async () => await room(p) === 'reset', 1300));
   });
 
-  await withProfile(async (p, peer, sockets) => {
+  await withProfile('wrong name', async (p, peer, sockets) => {
     const a = sockets[0];
     const auth = { salt: 'salt', challenge: 'test' };
     hello(a.ws, 'Bot B', auth);
@@ -469,7 +469,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
       !a.requests.length && /instance|profile/i.test(await status(p)));
   }, { password: true, defer: true });
 
-  await withProfile(async (p, peer, sockets) => {
+  await withProfile('late refusal', async (p, peer, sockets) => {
     const a = sockets[0];
     await until(() => action(a.requests, 'VDO Sync').length === 1);
     const sub = a.requests.find((r) => r.request === 'Subscribe');
@@ -480,7 +480,7 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
       a.ws.readyState === 3 && /refused/i.test(await status(p)) && await room(p) !== 'too-late');
   });
 
-  await withProfile(async (p, peer, sockets) => {
+  await withProfile('director handoff', async (p, peer, sockets) => {
     const a = sockets[0];
     hello(a.ws, 'Bot A');
     await until(() => action(a.requests, 'VDO Sync').length);
