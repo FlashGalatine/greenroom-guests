@@ -100,7 +100,8 @@ or click **<> Code → Download ZIP** on the repo page and extract it.
    Guests choose their labels. Set a **role pin** to require a fixed push ID.
    **Reconnect window** reserves a disconnected guest's seat for 10 seconds
    by default. Set it to **0** for a waiting guest to take over as soon as VDO
-   reports the departure.
+   reports the departure. The dock lists blocked guests separately and
+   shows queue positions only when it knows the director’s arrival order.
    **Release guest** frees the seat immediately, even while the guest is
    connected. It sets **No auto-fill** for this show and keeps the saved role.
 

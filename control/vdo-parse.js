@@ -105,19 +105,22 @@
   //   • the label is in the room but only under OTHER streams: while the load is settling and the label has not been
   //     confirmed, the held stream stays (a newcomer reported first must not take a guest who is on air); after that a lone
   //     stream is followed (a rejoin under a new ID) and a shared label gives none (fail closed)
-  function resolveStream(roster, label, heldID, pinnedID, sess, now, settleMs) {
+  function resolveStream(roster, label, heldID, pinnedID, sess, now, settleMs, slot) {
     if (!label) return '';
+    // Seeing one camera never confirms a second slot with the same label.
+    // Callers without a slot retain the original single-camera behaviour.
+    const key = slot == null ? label : JSON.stringify([slot, label, pinnedID || '']);
     const held = String(heldID || '');
     const matches = (roster || []).filter((g) => g && g.label === label);
     const settling = sess.startedAt == null || now - sess.startedAt < settleMs;
     if (pinnedID) { // a pinned slot follows only that stream: an impostor under the same label is ignored
-      if (matches.some((g) => g.streamID === pinnedID)) { sess.seen.add(label); return pinnedID; }
-      return !sess.seen.has(label) && settling && held === pinnedID ? held : '';
+      if (matches.some((g) => g.streamID === pinnedID)) { sess.seen.add(key); return pinnedID; }
+      return !sess.seen.has(key) && settling && held === pinnedID ? held : '';
     }
-    if (held && matches.some((g) => g.streamID === held)) { sess.seen.add(label); return held; }
-    if (!matches.length) return sess.seen.has(label) ? '' : (settling ? held : '');
-    if (held && !sess.seen.has(label) && settling) return held;
-    sess.seen.add(label);
+    if (held && matches.some((g) => g.streamID === held)) { sess.seen.add(key); return held; }
+    if (!matches.length) return sess.seen.has(key) ? '' : (settling ? held : '');
+    if (held && !sess.seen.has(key) && settling) return held;
+    sess.seen.add(key);
     return matches.length === 1 ? matches[0].streamID : '';
   }
 

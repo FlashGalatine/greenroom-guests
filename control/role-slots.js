@@ -44,10 +44,11 @@
   function prepare(cfg) {
     const slots = sanitize(cfg.roleSlots);
     const entries = new Map();
-    const manualIDs = new Set();
+    const manualIDs = new Set(), manualLabels = new Set(), duplicates = new Set();
     for (const entry of list(cfg.directory)) {
       const label = text(entry?.vdoLabel);
       if (!label) continue;
+      if (entries.has(label)) duplicates.add(label);
       const pin = text(entry.rolePushID);
       // An invalid pin must never become permission to follow any stream.
       const invalid = entry.rolePushID != null && typeof entry.rolePushID !== 'string';
@@ -55,6 +56,7 @@
     }
     for (const s of list(cfg.slots)) {
       if (!s || s.mode === 'discord') continue;
+      manualLabels.add(text(s.label));
       entries.delete(text(s.label));
       if (text(s.pushID)) manualIDs.add(text(s.pushID));
       if (text(s.streamID)) manualIDs.add(text(s.streamID));
@@ -72,11 +74,82 @@
       heldLabels.add(s.label);
       if (s.streamID) heldIDs.add(s.streamID);
     }
-    return { slots, entries, manualIDs };
+    return { slots, entries, manualIDs, manualLabels, duplicates };
   }
 
   function prune(cfg) {
     return prepare(cfg).slots;
+  }
+
+  // Build this snapshot's indexes once. Callers without a display do
+  // not pay to normalize labels. Only an exact label may grant a seat.
+  function indexRoster(roster, entries, fold) {
+    const streams = new Map(), owners = new Map();
+    const labels = new Set(), folded = new Set();
+    for (const guest of list(roster)) {
+      const label = text(guest?.label), id = text(guest?.streamID);
+      if (!label || !id) continue;
+      labels.add(label);
+      if (fold) folded.add(fold(label));
+      // Count all claims, even when a pin excludes one of the feeds.
+      owners.set(id, owners.has(id) && owners.get(id) !== label ? null : label);
+      const pin = entries.get(label)?.pin;
+      if (pin && id !== pin) continue;
+      if (!streams.has(label)) streams.set(label, new Set());
+      streams.get(label).add(id);
+    }
+    return { streams, owners, labels, folded };
+  }
+
+  function candidate(room, label, pin, held, manualIDs, usedIDs) {
+    const ids = room.streams.get(label);
+    if (!ids) return { reason: pin ? 'pin mismatch' : 'offline' };
+    const id = pin || (ids.has(held) ? held : ids.size === 1 ? ids.values().next().value : '');
+    if (!id) return { reason: 'shared VDO label' };
+    if (room.owners.get(id) !== label) return { reason: 'shared stream ID' };
+    if (manualIDs.has(id)) return { reason: 'ID reserved by numbered slot' };
+    if (usedIDs.has(id)) return { reason: 'ID held by another seat' };
+    return { id, reason: '' };
+  }
+
+  // Read-only view of the actual waiters. Never initialize, reorder or advance
+  // a director's session here. The standby can see membership, not arrival order.
+  function waiting(cfg, roster, session, fold) {
+    const { slots, entries, manualIDs, manualLabels, duplicates } = prepare(cfg);
+    const room = indexRoster(roster, entries, fold);
+    const assigned = new Map(slots.filter((s) => s.label).map((s) => [s.label, s]));
+    const usedIDs = new Set(slots.map((s) => s.streamID).filter(Boolean));
+    const roles = new Set(slots.map((s) => s.role));
+    const eligible = new Map(), blocked = [];
+    let ordered = !!session?.order;
+    for (const e of list(cfg.directory)) {
+      const label = text(e?.vdoLabel), role = effective(e);
+      if (!label || !role || assigned.get(label)?.streamID) continue;
+      const row = { label, name: text(e.displayName) || label, role, reason: '', position: null };
+      if (!room.labels.has(label)) {
+        if (!fold || !room.folded.has(fold(label))) continue;
+        row.reason = 'pick the exact VDO label';
+      } else if (duplicates.has(label)) row.reason = 'shared directory label';
+      else if (manualLabels.has(label)) row.reason = 'numbered slot label';
+      else if (!entries.get(label)) row.reason = 'invalid pin';
+      else if (!roles.has(role)) row.reason = 'no ' + role + ' slot';
+      else row.reason = candidate(room, label, entries.get(label).pin, '', manualIDs, usedIDs).reason;
+      if (row.reason) blocked.push(row);
+      else if (!assigned.has(label)) {
+        if (!session?.order?.has(label)) ordered = false;
+        eligible.set(label, row);
+      }
+    }
+    if (!ordered) return { ordered, rows: [...eligible.values(), ...blocked] };
+    const rows = [], positions = new Map();
+    for (const label of session.order) {
+      const row = eligible.get(label);
+      if (!row) continue;
+      row.position = (positions.get(row.role) || 0) + 1;
+      positions.set(row.role, row.position);
+      rows.push(row);
+    }
+    return { ordered, rows: rows.concat(blocked) };
   }
 
   // session lives for one load of the director iframe. Queue order and
@@ -84,20 +157,8 @@
   function reconcile(cfg, roster, session, now) {
     const graceMs = reconnectSeconds(cfg.roleReconnectSeconds) * 1000;
     const { slots, entries, manualIDs } = prepare(cfg);
-    const streams = new Map();
-    const owners = new Map();
-    for (const guest of list(roster)) {
-      const label = text(guest?.label), id = text(guest?.streamID);
-      if (!label || !id) continue;
-      // An ID claimed by two labels is ambiguous too.
-      owners.set(id, owners.has(id) && owners.get(id) !== label ? null : label);
-      // Count every ID claim above, but only the pinned feed can establish
-      // or keep that guest's place in the queue.
-      const pin = entries.get(label)?.pin;
-      if (pin && id !== pin) continue;
-      if (!streams.has(label)) streams.set(label, new Set());
-      streams.get(label).add(id);
-    }
+    const room = indexRoster(roster, entries);
+    const { streams, owners } = room;
     // VDO can reorder its list on every reply. Only arrivals take their
     // order from this reply. A waiter who left and returned joins the tail.
     const order = session.order || new Set();
@@ -108,10 +169,7 @@
     const taken = new Set();
     const usedIDs = new Set(manualIDs);
     function resolve(label, pin, held) {
-      const ids = streams.get(label);
-      if (!ids) return '';
-      const id = pin || (ids.has(held) ? held : ids.size === 1 ? ids.values().next().value : '');
-      return owners.get(id) === label && !usedIDs.has(id) ? id : '';
+      return candidate(room, label, pin, held, manualIDs, usedIDs).id || '';
     }
 
     // Keep eligible occupants in place. A cold director may see an empty
@@ -173,5 +231,5 @@
     return slots;
   }
 
-  globalThis.GRRoles = { role, effective, sanitize, prune, reconcile, reconnectSeconds, DEFAULT_RECONNECT_SECONDS };
+  globalThis.GRRoles = { role, effective, sanitize, prune, reconcile, waiting, reconnectSeconds, DEFAULT_RECONNECT_SECONDS };
 })();

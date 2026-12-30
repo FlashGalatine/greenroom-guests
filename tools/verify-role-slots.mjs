@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import '../control/role-slots.js';
+import '../control/vdo-rev.js';
 
 const { role, effective, sanitize, prune, reconcile } = globalThis.GRRoles;
 const seat = (n, label = '', streamID = '', role = 'commentator') => ({ role, seat: n, label, streamID });
@@ -296,6 +297,92 @@ for (const bad of [undefined, null, false, true, '', '0', '5', [0], -1, 0.5, 61,
   for (const query of ['discordSlot=1', 'slot=1&discordSlot=2', 'role=winner&discordSlot=',
     'role=winner&discordSlot=5', 'role=winner&discordSlot=01', 'role=winner&discordSlot=1&discordSlot=2',
     'role=winner&slot=1&discordSlot=4']) assert.equal(parse(query), 0, query);
+}
+
+// Both observers use identical seat rules. Only the designated observer's
+// in-memory order may be shown as predictive. Previewing never mutates it.
+{
+  const { waiting } = GRRoles;
+  const fold = (v) => v.toLowerCase();
+  for (const seconds of [0, 10]) for (const reversed of [true, false]) {
+    const cfg = { ...desk(seat(1), seat(2)), roleReconnectSeconds: seconds };
+    const session = {};
+    const [first, second] = reversed ? [D, C] : [C, D];
+    const step = (now, ...guests) => {
+      cfg.roleSlots = reconcile(cfg, guests, session, now);
+      return waiting(cfg, guests, session, fold);
+    };
+    step(0, A, B, first);
+    const state = step(1000, A, B, second, first);
+    assert.equal(state.ordered, true);
+    assert.deepEqual(state.rows.map((row) => [row.label, row.position]), [[first.label, 1], [second.label, 2]]);
+    const snapshot = JSON.stringify(cfg);
+    const preview = waiting(cfg, [second, first, B, A], null, fold);
+    assert.equal(preview.ordered, false);
+    assert.ok(preview.rows.every((row) => !row.position));
+    assert.equal(JSON.stringify(cfg), snapshot);
+    cfg.slots = [{ mode: 'webcam', pushID: first.streamID }];
+    const blocked = step(1200, A, B, second, first);
+    assert.equal(blocked.rows[0].label, second.label);
+    assert.equal(blocked.rows[1].reason, 'ID reserved by numbered slot');
+    cfg.slots = [];
+    assert.equal(step(1500, A, B, second, first).rows[0].label, first.label);
+    step(1800, A, B, second);
+    assert.equal(step(1950, A, B, first, second).rows[0].label, second.label);
+    step(2000, B, first, second);
+    assert.equal(cfg.roleSlots[0].streamID, seconds ? '' : second.streamID);
+    if (seconds) {
+      assert.equal(cfg.roleSlots[0].label, A.label);
+      step(12000, B, first, second);
+    }
+    assert.equal(cfg.roleSlots[0].label, second.label);
+    assert.equal(cfg.roleSlots[1].streamID, B.streamID);
+  }
+  const cfg = desk(seat(1, A.label, A.streamID));
+  const reason = (label, ...guests) => waiting(cfg, [A, ...guests], null, fold).rows.find((r) => r.label === label)?.reason;
+  assert.equal(reason('BRAVO', B, guest('CROSS', B.streamID)), 'shared stream ID');
+  assert.equal(reason('BRAVO', B, guest('BRAVO', 'twin')), 'shared VDO label');
+  assert.equal(reason('BRAVO', guest('bravo')), 'pick the exact VDO label');
+  assert.equal(reason('BRAVO', guest('BRAVO', A.streamID)), 'shared stream ID');
+  cfg.slots = [{ label: B.label }];
+  assert.equal(reason('BRAVO', B), 'numbered slot label');
+  cfg.slots = [{ mode: 'discord', streamID: 'bravo' }];
+  assert.equal(reason('BRAVO', B), '');
+  cfg.directory[1].rolePushID = 'pin';
+  assert.equal(reason('BRAVO', B), 'pin mismatch');
+  assert.equal(reason('BRAVO', B, guest('BRAVO', 'pin')), '');
+  assert.equal(reason('BRAVO', B, guest('BRAVO', 'pin'), guest('DUP', 'pin')), 'shared stream ID');
+  cfg.directory[1].rolePushID = {};
+  assert.equal(reason('BRAVO', B), 'invalid pin');
+  cfg.directory.push(entry('BRAVO'));
+  assert.equal(reason('BRAVO', B), 'shared directory label');
+  cfg.directory[2].role = 'winner';
+  assert.equal(reason('CHARLIE', C), 'no winner slot');
+  const held = waiting(desk(seat(1, 'ALPHA', 'bravo')), [B], null, fold);
+  assert.equal(held.rows[0].reason, 'ID held by another seat');
+  for (const size of [10, 50, 100]) {
+    let reads = 0;
+    const labels = Array.from({ length: size }, (_, i) => 'Guest' + i);
+    const roster = labels.map((id) => ({ get label() { reads++; return id; }, streamID: id }));
+    const directory = labels.map((id) => ({ get vdoLabel() { reads++; return id; }, role: 'commentator' }));
+    const before = performance.now();
+    const state = waiting({ ...desk(seat(1)), directory }, roster, { order: new Set(labels) }, fold);
+    const elapsed = performance.now() - before;
+    assert.equal(state.rows.length, size);
+    assert.ok(reads <= size * 5, 'linear label reads, including directory');
+    console.log('Seat display', { size, reads, ms: elapsed.toFixed(3) });
+  }
+}
+
+{
+  const { sigOf, diffKind, fillsOnly } = GRRev;
+  const state = (numbered, role) => sigOf({ slots: [{ slot: 1, streamID: numbered }], roleSlots: [seat(1, 'A', role)] });
+  assert.equal(diffKind(state('a', ''), state('', '')), 'ids');
+  assert.ok(fillsOnly(state('a', ''), state('', '')));
+  for (const [before, after] of [['', 'a'], ['a', 'b'], ['a', '']]) {
+    assert.equal(diffKind(state('', after), state('', before)), 'other', 'role transitions bypass the numbered correction hold');
+    assert.equal(fillsOnly(state('', after), state('', before)), false);
+  }
 }
 
 console.log('Role slots: validation, FIFO, reconnects, duplicate labels, pins, manual conflicts, overrides and Discord fallback passed.');

@@ -52,6 +52,8 @@
       if (!/^[A-Za-z0-9_-]+$/.test(key) || dropSet.has(key.toLowerCase())) { dropped.push(key.slice(0, 40)); continue; }
       if (eq < 0) { kept.push(key); continue; }
       let value = t.slice(eq + 1);
+      // Query form encoding uses a raw plus for space and %2B for a literal plus.
+      value = value.replace(/\+/g, ' ');
       try { value = decodeURIComponent(value); } catch (_) { /* a stray % stays as typed */ }
       try { kept.push(key + '=' + encodeURIComponent(value)); } catch (_) { dropped.push(key.slice(0, 40)); } // a lone surrogate cannot be encoded
     }

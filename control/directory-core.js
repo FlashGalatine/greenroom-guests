@@ -94,12 +94,13 @@
   // A label is normalised ONLY into a key; the raw label stays the slot key and is what is stored. canon() decodes vdo.ninja's HTML
   // escaping (it escapes twice: "Tom &amp;amp; Jerry"), reads '_' as a space, applies NFC, drops invisible characters (zero-width
   // joiners and spaces, the soft hyphen, ...) and collapses whitespace; it repeats until the text is stable (at most 10 passes, on
-  // the first 400 characters), so canon(canon(x)) === canon(x). fold() also folds case, and canonises once more afterwards: a
+  // labels up to 400 UTF-16 code units). Longer labels use only their complete raw text. fold() also folds case, and canonises once more afterwards: a
   // lower-cased text can be longer (U+0130 becomes two characters) and so fold(fold(x)) === fold(x) as well. Two labels are
   // "exactly equal" when their canons are equal. A label made only of invisible characters has an empty canon: it matches an entry
   // whose label is the same raw text, and nothing else.
   function decodeHtml(s) {
-    let t = String(s ?? '').slice(0, 400);
+    let t = String(s ?? '');
+    if (t.length > 400) return t;
     for (let i = 0; i < 10; i++) {
       const d = t.replace(/&(lt|gt|quot|#39|#x27|apos);/gi, (m, n) => ({ lt: '<', gt: '>', quot: '"', '#39': "'", '#x27': "'", apos: "'" }[n.toLowerCase()])).replace(/&amp;/gi, '&');
       if (d === t) break;
@@ -108,7 +109,8 @@
     return t;
   }
   function canon(s) {
-    let t = String(s ?? '').slice(0, 400);
+    let t = String(s ?? '');
+    if (t.length > 400) return t; // an unexamined suffix can never claim a shorter label
     for (let i = 0; i < 10; i++) {
       const d = decodeHtml(t).replace(/_/g, ' ').normalize('NFC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/g, ' ').trim();
       if (d === t) break;
@@ -116,20 +118,23 @@
     }
     return t;
   }
-  function fold(s) { return canon(canon(s).toLowerCase()); }
+  function fold(s) {
+    const c = canon(s);
+    return c.length > 400 ? c : canon(c.toLowerCase());
+  }
   // Does the label draw anything? (U+2800, the Braille blank, is not whitespace but shows nothing.)
-  function hasGlyph(s) { return /[^\s⠀ㅤᅟᅠ]/u.test(canon(s)); }
+  function hasGlyph(s) { return /[^\s_\p{Default_Ignorable_Code_Point}⠀ㅤᅟᅠ]/u.test(canon(s)); }
 
   // Which directory entry stands for this live label? Collect every entry whose key matches, then prefer an exact-case match (equal
   // canon), then a curated entry over an auto one, then the first in array order.
   function findByLabel(dir, label) {
     const c = canon(label);
-    if (!c) {
-      const raw = String(label ?? '').trim();
+    if (!c || c.length > 400) {
+      const raw = c || String(label ?? '').trim();
       if (!raw) return null;
       let same = null;
       for (const e of Array.isArray(dir) ? dir : []) {
-        if (!e || !e.vdoLabel || String(e.vdoLabel).trim() !== raw) continue;
+        if (!e || !e.vdoLabel || (c ? String(e.vdoLabel) : String(e.vdoLabel).trim()) !== raw) continue;
         if (!same || (same.auto && !e.auto)) same = e;
       }
       return same;
@@ -140,7 +145,7 @@
     for (const e of Array.isArray(dir) ? dir : []) {
       if (!e || !e.vdoLabel) continue;
       const ec = canon(e.vdoLabel);
-      if (fold(ec) !== f) continue;
+      if (ec.length > 400 || fold(ec) !== f) continue;
       const rank = (ec === c ? 0 : 2) + (e.auto ? 1 : 0);
       if (rank < hitRank) { hit = e; hitRank = rank; }
     }
@@ -160,7 +165,7 @@
   }
   // </guest-identity>
 
-  const labelKey = (label) => 'vdo:' + fold(label); // the ignore key: case does not matter
+  const labelKey = (label) => 'vdo:' + fold(label); // normal keys ignore case, long labels keep their full text
   // The per-session "already auto-added" key keeps case: labels that differ only in case are separate guests, and adding one must not skip the other.
   const labelExactKey = (label) => 'vdo:' + canon(label);
   const userKey = (id) => 'discord:' + String(id ?? '').replace(/\D/g, '');
@@ -169,6 +174,17 @@
   // also tests the ignore list with the live label mapped this way, or an x on such a guest would never stick (C5). Used for that test
   // only: canon, fold, the session skip keys and nameplate matching keep the lone surrogate.
   const wellFormed = (s) => String(s ?? '').replace(/\p{Cs}/gu, '\uFFFD');
+
+  // Older docks shortened keys twice, sometimes between the halves of an emoji.
+  // Honour those dismissals only for auto-add. Never use a prefix to identify a guest.
+  function dismissed(ignored, label) {
+    if (!ignored.size) return false;
+    const stored = wellFormed(label);
+    if (ignored.has(labelKey(label)) || ignored.has(labelKey(stored))) return true;
+    const lower = canon(stored.slice(0, 400)).toLowerCase();
+    return (stored.length > 400 || lower.length > 400) &&
+      ignored.has('vdo:' + wellFormed(canon(lower.slice(0, 400))));
+  }
 
   // Textarea grammar — one social per line: "platform handle", split on the FIRST
   // whitespace (a space, tab or NBSP; the handle may itself contain spaces). Control-page only; the wire
@@ -212,7 +228,7 @@
   //   added      the keys of the entries it appended (for status text)
   //   linked     [{ index, id, username, name }] a Discord id filled into an AUTO entry whose name matched
   //   labeled    [{ index, label }] a VDO label filled into an AUTO entry that the guest's Discord name had created first
-  //   suggested  [{ index, id, username }] a CURATED entry whose name matches a Discord user: never linked silently (anyone can pick
+  //   suggested  [{ index, id, username }] a curated or ambiguous match: never linked silently (anyone can pick
   //              a Discord name), only offered to the operator; it changes nothing, so the pass stays a fixpoint
   //   skipped    how many new entries were not added because AUTO_MAX placeholders exist and none could be evicted
   //   evicted    input indices of the placeholders dropped to make room (only entries absent from the room and bound to no slot)
@@ -270,6 +286,7 @@
       if (n && !isDateShaped(n)) liveNames.add(fold(n));
     }
     const isLive = (e) => (e.vdoLabel && foldCount.has(fold(e.vdoLabel))) || (e.discordUserId && liveUsers.has(digits(e.discordUserId)))
+      || (e.auto && !e.vdoLabel && foldCount.has(fold(e.displayName))) // pending Discord-first merge
       || (!e.discordUserId && (liveNames.has(fold(e.displayName)) || (e.vdoLabel && liveNames.has(fold(e.vdoLabel)))));
     const isBound = (e) => (e.vdoLabel && boundLabels.has(fold(e.vdoLabel))) || (e.discordUserId && boundUsers.has(digits(e.discordUserId)));
     // Room for one more auto entry? At AUTO_MAX placeholders, drop the first placeholder that is not in the room and not in a slot; else
@@ -285,15 +302,31 @@
       return true;
     };
 
+    // Rank every eligible row before checking whether a link is safe. A
+    // curated exact match must never lose to a differently cased placeholder.
+    function matches(name, eligible) {
+      const key = fold(name), exact = canon(name);
+      if (!key) return [];
+      const same = [], folded = [];
+      for (const e of dir) {
+        if (!e || !eligible(e)) continue;
+        if (canon(e.displayName) === exact || canon(e.vdoLabel) === exact) same.push(e);
+        else if (fold(e.displayName) === key || fold(e.vdoLabel) === key) folded.push(e);
+      }
+      return same.length ? same : folded;
+    }
+
     for (const label of labels) {
       const key = labelKey(label);
       const c = canon(label);
-      if (!hasGlyph(label) || isDateShaped(label) || ignored.has(key) || ignored.has(wellFormed(labelKey(wellFormed(label)))) || skip.has(labelExactKey(label))) continue;
+      if (!hasGlyph(label) || isDateShaped(label) || dismissed(ignored, label) || skip.has(labelExactKey(label))) continue;
       if (dir.some((e) => e && e.vdoLabel && canon(e.vdoLabel) === c)) continue; // an entry already has exactly this label
       // matched ignoring case, and no other live label collides with it by case: the same guest
       if (foldCount.get(fold(label)) === 1 && dir.some((e) => e && e.vdoLabel && fold(e.vdoLabel) === fold(label))) continue;
-      // the guest came into the voice channel first: their auto entry takes the label (never a curated one)
-      const mi = dir.findIndex((e) => e && !e.vdoLabel && e.auto && fold(e.displayName) === fold(label));
+      // A voice-first placeholder may take only one unambiguous live label.
+      const voices = matches(label, (e) => !e.vdoLabel);
+      const mi = voices.length === 1 && isPlaceholder(voices[0]) &&
+        (canon(voices[0].displayName) === c || foldCount.get(fold(label)) === 1) ? dir.indexOf(voices[0]) : -1;
       if (mi >= 0) {
         if (orig[mi] >= 0) { dir[mi] = Object.assign({}, dir[mi], { vdoLabel: label }); labeled.push({ index: orig[mi], label }); } else dir[mi].vdoLabel = label;
         changed = true;
@@ -308,6 +341,9 @@
       changed = true;
     }
 
+    // Resolve both directions before assigning any ID. A second user with
+    // the same name must not lose the row to the first ID in sort order.
+    const pending = [], claims = new Map();
     for (const rawId of Object.keys(users).sort()) {
       const id = digits(rawId);
       if (!id) continue;
@@ -318,18 +354,22 @@
       if (!rawName) continue; // no name yet: the entry is added when the name arrives, not named after the snowflake
       // A date-shaped Discord name is never copied into the directory (see isDateShaped); the entry is named by the id.
       const username = isDateShaped(rawName) ? '' : rawName;
-      // Same human, already in the book under a VDO label or this exact name? An AUTO entry takes the id silently. A CURATED entry
-      // never does (a Discord name is self-chosen, anyone can pick "Bob"): it is only offered the link, and no twin is made.
-      const nameKey = fold(username);
-      const nameHits = nameKey ? dir.map((e, k) => (e && !e.discordUserId && (fold(e.displayName) === nameKey || fold(e.vdoLabel) === nameKey) ? k : -1)).filter((k) => k >= 0) : [];
-      if (nameHits.length) {
-        const idx = nameHits.find((k) => dir[k].auto);
-        if (idx !== undefined) {
-          const e = dir[idx];
+      const hits = matches(username, (e) => !e.discordUserId);
+      for (const e of hits) claims.set(e, (claims.get(e) || 0) + 1);
+      pending.push({ id, key, username, hits });
+    }
+    for (const { id, key, username, hits } of pending) {
+      if (hits.length) {
+        const e = hits[0];
+        if (hits.length === 1 && claims.get(e) === 1 && isPlaceholder(e)) {
+          const idx = dir.indexOf(e); // unrelated placeholders may have been evicted
           if (orig[idx] >= 0) { dir[idx] = Object.assign({}, e, { discordUserId: id }); linked.push({ index: orig[idx], id, username, name: e.displayName }); } else e.discordUserId = id;
           changed = true;
         } else {
-          suggested.push({ index: orig[nameHits[0]], id, username });
+          for (const row of hits) {
+            const index = orig[dir.indexOf(row)];
+            if (index >= 0) suggested.push({ index, id, username });
+          }
         }
         continue;
       }

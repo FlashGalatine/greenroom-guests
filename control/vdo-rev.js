@@ -59,7 +59,9 @@
     const v = parse(p);
     return isObj(v) && typeof v.writer === 'string' ? v.writer : '';
   }
-  // How two signatures differ: 'same', 'ids' (only slots[].streamID differ) or 'other'.
+  // 'ids' covers numbered slots only. A role slot's streamID also signals
+  // a departure during grace. The designated writer must blank or refill
+  // it on this roster, without the two-poll numbered correction delay.
   function diffKind(sigA, sigB) {
     if (sigA === sigB) return 'same';
     const a = parse(sigA), b = parse(sigB);

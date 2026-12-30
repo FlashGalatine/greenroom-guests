@@ -324,7 +324,11 @@ of the backup before retrying.
   that is not designated takes its own re-assembly as the baseline, so adopting alone never
   makes it push; the exceptions are a write by `backup.mjs restore` (writer
   `"backup"`: every director that follows the guests puts the live IDs back) and a `director-min` that
-  had something it could not send. The fields travel inside `vdo.state`, so no
+  had something it could not send. Those legacy exceptions apply to numbered-only
+  configurations. With role seats configured, only the designated page publishes
+  automatic changes, including auto-add. During startup the director tracks
+  confirmation separately for each numbered slot, label and pin. Seeing one
+  camera cannot confirm another slot with the same label. The fields travel inside `vdo.state`, so no
   action changes and nothing is re-pasted. Two docks both unticked are both
   designated: run one.
 
@@ -338,6 +342,12 @@ of the backup before retrying.
   reconnect timers live in memory for each director load. A change of
   designated director resets both. The next roster establishes the new
   waiting order without restarting the iframe's startup window.
+  A change only to `roleSlots[].streamID` counts as `other`. A designated
+  page publishes a fill, a replacement or the disappearance of a confirmed
+  feed on the current roster. An empty feed during grace still reserves
+  the label. Repeating the same observation causes no further push.
+  A standby has no authoritative queue. Queue positions and blocked reasons
+  are display data and never travel on the wire.
 - **Discord fallback.** Both role URLs accept an optional `discordSlot` from
   1 to 4, for example `?role=winner&seat=1&discordSlot=4`. An absent or
   vacant role seat (empty label and stream ID) can display that numbered
@@ -449,13 +459,14 @@ of the backup before retrying.
   socials is not a placeholder (`GRDir.isPlaceholder`): auto-add never writes
   socials, so the operator put them there (releases before 1.0.49 kept the flag
   through a socials edit). Such an entry has no badge, is kept by
-  **Clear auto-added**, and is never dropped at the cap or counted toward it; the
-  linking below still reads its `auto` flag. A Discord user whose username equals an
-  existing **auto** entry's `displayName` or `vdoLabel` fills that entry's empty
-  `discordUserId` instead of creating a twin, and a guest who joined the voice
-  channel first takes the label of their auto entry when they join the VDO room
-  (merge in both directions, auto entries only). A **curated** entry is never
-  linked by name: Discord names are self-chosen, so anyone can be called "Bob".
+  **Clear auto-added**, and is never dropped at the cap or counted toward it.
+  It receives the same link protection as a curated entry. Both arrival
+  orders prefer exact case across all candidates. If there is no exact
+  match, a name that differs only by case can match a single placeholder.
+  A voice row waits for its exact name if two live labels differ only by
+  case. The directory fills a placeholder's empty Discord ID or VDO label
+  only for an unambiguous match. Pending matches survive cap eviction.
+  Curated and ambiguous rows are never silently linked by name.
   The dock offers the link on the row ("link <name> (<id>)?"): accepting sets
   the `discordUserId`, rejecting adds `discord:<id>` to `directoryIgnored`; each
   button acts only on the Discord user it was drawn for, and when two or more
@@ -471,12 +482,14 @@ of the backup before retrying.
   guest before the dock does. The dock says "auto-add limit reached" when
   someone could not be added. A Discord user with no name
   yet is added when the name arrives (never stored under the snowflake), and a
-  label that draws nothing (zero-width characters, U+2800) is not added. A page appends a given label or voice
-  user at most once per page session (so a label that Streamer.bot rewrites on the
-  way back cannot make the pages push at each other); **Un-ignore removed**,
+  label that draws nothing (zero-width characters, U+2800) is not added.
+  A page normally appends a label or voice user only once per session so a
+  rewritten label cannot start a loop. Eviction at the cap lets the page
+  add that guest again. **Un-ignore removed**,
   **Clear auto-added** and an Import reset that in the dock, which adds whoever is
   live right away and sends them with the action's own push. `director-min.html`
-  resets it for the guests an adopted state lacks when that state holds fewer
+  forgets missing guests when it adopts a state while a change is unsent or
+  awaiting confirmation. It also forgets them when the new state holds fewer
   auto entries or a shorter ignore list than its own book (what Clear auto-added,
   Un-ignore removed, `×`, an edit of an auto entry and an Import of a smaller book
   send; auto-add never lowers either, and a rewritten label changes neither), so
