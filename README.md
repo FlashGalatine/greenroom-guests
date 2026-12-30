@@ -54,6 +54,8 @@ git clone https://github.com/FlashGalatine/greenroom-guests.git
 ```
 
 or click **<> Code → Download ZIP** on the repo page and extract it.
+For a production upgrade or a role-based scene, first check the
+[compatible reader set](docs/RELEASE.md#choose-a-compatible-reader).
 
 **A — webcam slots only (no Node, no installs):**
 1. Follow [docs/STREAMERBOT-SETUP.md](docs/STREAMERBOT-SETUP.md): enable SB's
@@ -155,11 +157,11 @@ overlay/    vdoninja-guest.html (?slot=N) · discord-roster.html (?layout=row|gr
             panel-client-sb.js (SB transport shim) · vdo-url.js (copy of control/vdo-url.js)
 actions/    the five Streamer.bot C# actions (paste + compile)
 sidecar/    discord-bridge.mjs (optional discord.js bot) · its package.json
-docs/       STREAMERBOT-SETUP.md · PROTOCOL.md · THEMING.md · screenshots
+docs/       STREAMERBOT-SETUP.md · RELEASE.md · PROTOCOL.md · THEMING.md · screenshots
 backup.mjs  snapshot/restore the SB dock config (room/slots/directory) to a file
 mock-sb-server.mjs · mock-vdo-director.html · mock-discord-bridge.mjs
 verify.mjs · verify-render.mjs · verify-cs.mjs · start-discord-bridge.bat
-tools/      shots.mjs (the docs screenshots) · mutation/ (tests the tests) · cs-harness/ · sentinel.mjs · json-check.mjs
+tools/      release.mjs (stage and check a profile) · shots.mjs (the docs screenshots) · mutation/ (tests the tests) · cs-harness/ · sentinel.mjs · json-check.mjs
 ```
 
 There are deliberately no per-slot HTML stubs: stubs only ever served OBS
@@ -181,7 +183,7 @@ and settings. The live roster stays out of both backups.
 
 ### Save or restore on the same profile
 
-With Streamer.bot running, use Node 22.12+ and run `npm install --omit=dev`
+With Streamer.bot running, use Node 22.12+ and run `npm ci --omit=dev`
 once in this folder. Run these commands here and replace `Studio A` with
 the exact name from your bot.
 
@@ -237,31 +239,28 @@ for action compatibility, empty or damaged stores and rollback.
 
 ## Updating
 
-See the [Greenroom remediation plan](docs/REMEDIATION-PLAN.md) for the December 2026 audit,
-profile migration checks and proposed work. The steps below cover released versions.
+Use the [release and rollback guide](docs/RELEASE.md) to stage each profile in
+its own new folder. The tagged **v1.0.114** viewer can show numbered slot 1
+for every role URL. Later development copies can have that same version string.
+Keep numbered URLs on old installations. Verify the complete reader set before
+using roles.
 
-1. **Back up first** (Export config, or `npm run backup`), and read the CHANGELOG entries between your version and
-   the new one: each lists what to copy, re-paste, restart or refresh.
-2. **Stop the bridge**: press **Stop bridge** in the control page's Discord section (a bridge from the release that added
-   `quit` onwards; it leaves the call and exits), otherwise end its `node.exe` in Task Manager (a hidden one that
-   `Discord Bridge Start` launched too).
-3. **Extract the new version over the old folder** (the download holds no `sidecar/discord-tokens.json`,
-   `sidecar/discord-voice-config.json`, `sidecar/bridge-profile.json` or `backups/`).
-   Put earlier command-line overrides in the local bridge profile. If you extract into a new folder instead, first
-   copy those across (and any `vdo-state-*.json` backups lying in the root), point the Streamer.bot Path → Folder maps
-   and `BUNDLE` at the new folder, and delete the old folder once it works: it still holds the token file and the backups.
-4. Run `npm install` in `sidecar/` again (and in this folder once, `npm install --omit=dev`, for the backup CLI).
-5. **Reload the dock and `director-min`, and refresh every Greenroom OBS source first** (a page that was loaded before
-   the update keeps running the old code until it is reloaded), **then** re-paste: for the three state actions the
-   order matters (setup guide, §2: an old page cannot read the new frames). **An overlay of your own that reads
-   `vdoninja:update` or `discord:voice:update` straight from Streamer.bot** must read the string fields
-   (`vdoninjaJson`, `discordVoiceJson`; docs/PROTOCOL.md) before you re-paste: the actions no longer send the nested
-   `vdoninja` / `discordVoice` object, so an overlay that reads only that shows nothing afterwards.
-6. **Re-paste the C# actions the CHANGELOG lists** and compile each. After re-pasting `Discord Bridge Start`,
-   **set `BUNDLE` again** (the pasted code carries the placeholder; change only the `BUNDLE` line, never
-   `BUNDLE_PLACEHOLDER` two lines below it) and put back what you had added to
-   `psi.Arguments` (`--sb-ws-url`, `--guard-port`). The HTTP path maps and `BUNDLE` stay on the folder in use.
-7. Start the bridge again.
+1. Back up the old configuration with the old actions still available. Save the
+   previous bundle, actions, queues, launch options, private files, custom themes
+   and OBS collection. Prove recovery on a spare.
+2. Stop the optional bridge and pause writers. Stage a matching archive, run
+   `npm ci --omit=dev` in its root and `sidecar/` and verify the profile
+   manifest. Keep each bot’s own private settings. Put launcher overrides in
+   its local `bridge-profile.json`.
+3. Point both HTTP maps at the staged copy. Refresh all readers first, including
+   hidden OBS sources, the dock, `director-min` and third-party readers. Custom
+   clients must read `vdoninjaJson` and `discordVoiceJson`.
+4. Use the staged paste files and [action order](docs/STREAMERBOT-SETUP.md#2-the-five-actions).
+   Compile each installed action and verify the three-action blocking queue,
+   exact peer, recovery and saved state before resuming the selected director.
+   Preserve optional startup settings. Roll back the entire set on failure.
+
+See the [remediation plan](docs/REMEDIATION-PLAN.md) for profile-specific checks.
 
 ## Verification (no Streamer.bot, Discord, or camera needed)
 

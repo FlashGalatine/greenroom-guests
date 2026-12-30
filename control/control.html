@@ -257,6 +257,7 @@
       <datalist id="roleOptions"></datalist>
       <button id="roleAdd" type="button" class="primary">+ Add slot</button>
     </div>
+    <div id="readerStatus" class="hint warn" role="status" hidden></div>
     <div id="roleStatus" class="hint warn" role="status" hidden></div>
     <div class="row">
       <label for="roleReconnectSeconds">Reconnect window</label>
@@ -420,6 +421,7 @@
 <script src="vdo-rev.js"></script>
 <script src="directory-core.js"></script>
 <script src="role-slots.js"></script>
+<script src="role-readers.js"></script>
 <script src="role-session.js"></script>
 <script src="backup-format.js"></script>
 <script src="vdo-url.js"></script>
@@ -2815,6 +2817,21 @@
   window.__sourceUrls = { guest: (n) => guestSourceUrl(n), nameplate: (n) => nameplateSourceUrl(n) }; // (the tests read the addresses the Copy buttons build)
   function nameplateSourceUrl(slot) { return sourceUrl('nameplate.html', slot); }
 
+  let roleCopy = 0;
+  async function copyRoleUrl(url, button) {
+    const request = ++roleCopy, session = profile.session;
+    const notice = $('readerStatus');
+    notice.hidden = true;
+    const ready = await window.GRRoleReaders?.compatible(overlayBaseUrl(), sbPortParam(location.search));
+    if (request !== roleCopy || session !== profile.session || !button.isConnected) return;
+    if (!ready) {
+      notice.textContent = 'Role link not copied. Open the dock on localhost, update the complete overlay folder to the matching build and retry. Older readers can show slot 1 for every role.';
+      notice.hidden = false;
+      return;
+    }
+    await copyText(url, button);
+  }
+
   // Each (role, seat) is one reusable OBS source. Removing a seat leaves
   // the addresses and occupants of the others unchanged.
   function roleChoices() {
@@ -2912,7 +2929,7 @@
           release.title = 'Free ' + title + ' now and turn off auto-fill for ' + s.name + ' this show';
         }
         for (const [text, url] of [['Copy camera', guestSourceUrl(s)], ['Copy nameplate', nameplateSourceUrl(s)]]) {
-          button(text, (btn) => copyText(url, btn)).dataset.url = url;
+          button(text, (btn) => copyRoleUrl(url, btn)).dataset.url = url;
         }
         button('Remove', () => operatorAction(() => {
           cfg.roleSlots = cfg.roleSlots.filter((x) => x.role !== s.role || x.seat !== s.seat);

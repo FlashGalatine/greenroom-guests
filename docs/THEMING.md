@@ -6,6 +6,20 @@ other components in this family.
 
 ![row layout](roster-row.png)
 
+## Preserving a theme during upgrades
+
+Keep the source and your overrides separately. Before replacing an old
+installation, save the changed `:root` properties from `discord-roster.html`
+and `nameplate.html`, plus the OBS source URLs and Custom CSS. Compare the
+property names with the new version. Reapply the changed properties through
+URL settings or OBS Custom CSS and check the result in a spare scene. Copying
+old HTML over a new viewer can undo fixes to role selection.
+
+A [staged release](RELEASE.md) checks every served byte. Keep the files in
+the bundle unchanged. The direct edits below are for a working copy.
+Review and test a custom build separately if the supplied settings cannot
+express your theme.
+
 ## The 60-second reskin
 
 Open `discord-roster.html`, edit the `:root` block:

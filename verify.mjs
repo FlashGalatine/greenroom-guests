@@ -40,6 +40,7 @@ import { verifyBridgeProfile } from './tools/verify-bridge-profile.mjs';
 import { verifyVoicePolicy } from './tools/verify-voice-policy.mjs';
 import { findCompiler, results, rootInventory } from './tools/verification.mjs';
 import { verifyHarness } from './tools/verify-harness.mjs';
+import { verifyRelease } from './tools/verify-release.mjs';
 import { verifyRecovery } from './tools/verify-recovery.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -4611,6 +4612,7 @@ async function main() {
       await rm(bdir, { recursive: true, force: true });
     }
 
+    await verifyRelease({ check, root: __dirname, scratch: NO_INSTALL, httpPort: HTTP_PORT, wsPort: WS_PORT });
     await verifyRecovery({ runNode, check });
     probe.close();
     producer.close();
