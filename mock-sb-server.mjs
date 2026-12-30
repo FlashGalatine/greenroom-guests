@@ -326,8 +326,8 @@ function restore({ restoreId, restorePayload, expectedHash, payload }) {
   const text = netTrim(restorePayload);
   if (objectError(text)) { reply('failed'); return; }
   if (stateHash(caches.vdo) !== expectedHash) { reply('changed'); return; }
-  broadcastRaw(customEvent(updateData(kind, text)));
   caches.vdo = text;
+  broadcastRaw(customEvent(updateData(kind, caches.vdo)));
   reply('stored');
 }
 
