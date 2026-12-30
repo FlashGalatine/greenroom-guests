@@ -16,7 +16,8 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
   refusing peer gets no voice feed. A replacement waits for the previous
   instance’s final save and stopped frame.
 - Scheduled joins and the next-join display agree across clock changes.
-  Leave cancels a pending channel change. Large guest rosters continue
+  Leave cancels a pending channel change and the voice part of a pending
+  Connect, even while credentials are still loading. Large guest rosters continue
   loading past 25 lookups and Stage rosters stay empty on reconnect.
 
 - Backups now carry the exact Streamer.bot instance name. Ordinary restores

@@ -95,6 +95,7 @@ const TIMING = (() => {
     loginStartMs: 5000, loginCapMs: 300000, // the login retry: 5 s, doubling, up to 5 minutes
     speakingStaleMs: 300000, // no speaking start for this long with someone unmuted in the call: rpc.speakingStale
     stuckGlowMs: 180000,     // a glow that has been on this long with no end: rpc.speakingStale
+    connectReadMs: 0,        // (test hook) pause a Connect while it reads credentials
     writeDelayMs: 0,         // (test hook) a slow disk: every atomic write waits this long before its rename
     scheduleTickMs: 30000,   // how often the join schedule is looked at (a window opening is noticed within this long)
     sbHelloMs: 2000, sbAuthAckMs: 5000, sbSubscribeMs: 5000,
@@ -163,6 +164,7 @@ const scheduleIsOpen = () => scheduleOpen(state.settings.schedule, new Date(nowM
 const scheduleWindowNow = () => currentInterval(state.settings.schedule, new Date(nowMs()))?.start ?? -1;
 const scheduleAllows = () => !scheduleOn() || sessionHeld || scheduleIsOpen();
 let pendingUse = null;       // each request owns a distinct target object, even for a repeated USE
+let voiceIntent = 0;         // a login may finish after Leave or a newer channel choice
 let joinGen = 0;             // the newest join, leave or stop: an older join that is still waiting does nothing more
 let currentRefused = false;  // the saved current channel failed its check (at login or at a rejoin) for a configuration reason: not joined (payload `currentRefused`)
 let refusalText = '';        // the text of the refusal of the last USE while it is on the status line
@@ -529,6 +531,7 @@ async function setCurrent(serverId, channelId) {
     pendingUse = null;
     if (checked.error) { refuse(checked.error); return state.current; }
   }
+  voiceIntent++;
   state.current = next;
   currentRefused = false;
   // The change is used whatever the write result (GRN-68): the save is started first (it is queued, so the order of saves is the order of
@@ -629,8 +632,10 @@ let tokenSeq = 0;
 async function connectRpc() {
   pendingUse = null;
   const my = ++tokenSeq;
+  const intent = ++voiceIntent;
+  if (TIMING.connectReadMs) await sleep(TIMING.connectReadMs);
   const t = await loadTokens();
-  if (my !== tokenSeq) return;
+  if (my !== tokenSeq || stopping) return;
   let note = '';
   if (t.status === 'ok') creds.botToken = String(t.tokens.botToken ?? '').trim();
   else if (t.status === 'missing') creds.botToken = '';
@@ -642,13 +647,19 @@ async function connectRpc() {
     return;
   }
   creds.enabled = true;
-  wantVoice = true;
-  voiceParked = false; // Connect is the operator acting: a bot that was parked after a kick may rejoin
+  // Leave cancels voice, not authentication. Keep a newer decision across
+  // the client restart, including whether it holds a session past closing.
+  const fresh = intent === voiceIntent;
+  const hold = fresh || sessionHeld;
+  if (fresh) {
+    wantVoice = true;
+    voiceParked = false;
+  }
   loginStep = 0;
   rpc.error = note;
   const saved = persistTokens().catch((e) => log(`tokens not saved: ${e && e.code}`)); // (rpc.configWarning says so; the bot starts whatever the write result, GRN-68)
   stopBot();
-  sessionHeld = true; // Connect joins whatever the schedule says (the operator acting)
+  sessionHeld = hold;
   startBot();
   await saved;
 }
@@ -657,6 +668,7 @@ async function connectRpc() {
 // disconnect (not a kick). Clears the intent (kept in memory only: a bridge restart wants voice again), cancels a pending rejoin,
 // and USE/Connect brings it back. With no connection to close, a bot that Discord still shows in the call is told to leave (GRN-150).
 function leaveVoice() {
+  voiceIntent++;
   pendingUse = null;
   lastWindow = scheduleWindowNow();
   wantVoice = false;
