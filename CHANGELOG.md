@@ -16,7 +16,8 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
   confirmed in one numbered slot no longer confirms a second slot by label.
 - Open guest choices and conflicting drafts survive roster updates. A draft
   can be discarded separately. Exact-case matches take priority during
-  auto-add, including when the book is full. Long labels use their full text.
+  auto-add, including when the book is full. Ambiguous names and entries
+  with saved socials need manual linking. Long labels use their full text.
 - The invite builder explains local changes and saved camera or microphone
   restrictions. In view flags a raw `+` means space and `%2B` means plus.
 

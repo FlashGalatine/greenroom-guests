@@ -443,15 +443,14 @@ Dock import continues to use the normal edit path.
   socials is not a placeholder (`GRDir.isPlaceholder`): auto-add never writes
   socials, so the operator put them there (releases before 1.0.49 kept the flag
   through a socials edit). Such an entry has no badge, is kept by
-  **Clear auto-added**, and is never dropped at the cap or counted toward it; the
-  linking below still reads its `auto` flag. A Discord user whose username equals an
-  existing **auto** entry's `displayName` or `vdoLabel` fills that entry's empty
-  `discordUserId` instead of creating a twin, and a guest who joined the voice
-  channel first takes the label of their auto entry when they join the VDO room
-  (merge in both directions, auto entries only). Exact case wins between
-  matching auto rows. When two live labels differ only by case, the voice
-  row waits for its exact label. Pending matches survive cap eviction. A **curated** entry is never
-  linked by name: Discord names are self-chosen, so anyone can be called "Bob".
+  **Clear auto-added**, and is never dropped at the cap or counted toward it.
+  It receives the same link protection as a curated entry. Both arrival
+  orders prefer exact case across all candidates. If there is no exact
+  match, a name that differs only by case can match a single placeholder.
+  A voice row waits for its exact name if two live labels differ only by
+  case. The directory fills a placeholder's empty Discord ID or VDO label
+  only for an unambiguous match. Pending matches survive cap eviction.
+  Curated and ambiguous rows are never silently linked by name.
   The dock offers the link on the row ("link <name> (<id>)?"): accepting sets
   the `discordUserId`, rejecting adds `discord:<id>` to `directoryIgnored`; each
   button acts only on the Discord user it was drawn for, and when two or more

@@ -1167,6 +1167,37 @@ async function main() {
       check('Discord-first merges prefer exact case regardless of row or arrival order',
         paired.labeled.map((x) => x.index).join() === '1,0' && paired.directory.every((e) => e.displayName === e.vdoLabel) &&
         loneCase.directory[0].vdoLabel === 'sam' && loneCase.appended[0]?.vdoLabel === 'Sam');
+      const twins = D.autoPopulate({ labels: ['ALPHA', 'Alpha'] }).directory;
+      const matchName = (directory, username, labels = ['ALPHA', 'Alpha']) =>
+        D.autoPopulate({ directory, labels, users: { 21: { username } } });
+      const withSocials = { ...twins[0], socials: [{ platform: 'twitch', handle: 'Host' }] };
+      for (const reverse of [false, true]) {
+        const order = (rows) => reverse ? [...rows].reverse() : rows;
+        const variant = reverse ? 'reversed' : 'original';
+        const ambiguous = matchName(order(twins), 'alpha');
+        check('C39: folded twins stay unlinked in the ' + variant + ' order',
+          !ambiguous.changed && !ambiguous.linked.length && !D.findByUserId(ambiguous.directory, '21'));
+        const exact = matchName(order(twins), 'Alpha');
+        check('C39: an exact placeholder wins in the ' + variant + ' order',
+          D.findByUserId(exact.directory, '21')?.vdoLabel === 'Alpha');
+        for (const auto of [false, true]) {
+          const rows = order([{ ...withSocials, auto }, twins[1]]);
+          const suggestion = matchName(rows, 'ALPHA');
+          check('C39: exact ' + (auto ? 'legacy socials' : 'curated') + ' beats a folded placeholder in the ' + variant + ' order',
+            !suggestion.changed && !suggestion.linked.length && suggestion.suggested.length === 1 &&
+            rows[suggestion.suggested[0].index].vdoLabel === 'ALPHA');
+        }
+        const two = D.autoPopulate({ directory: order([voiceFirst('alpha', '21'), voiceFirst('ALPHA', '22')]), labels: ['Alpha'] });
+        check('C39: two Discord-first candidates stay separate in the ' + variant + ' order',
+          !two.labeled.length && two.appended[0]?.vdoLabel === 'Alpha' && !two.appended[0].discordUserId);
+      }
+      const olderVoice = { ...voiceFirst('ALPHA', '21'), socials: withSocials.socials };
+      const olderResult = D.autoPopulate({ directory: [olderVoice, voiceFirst('Alpha', '22')], labels: ['ALPHA'] });
+      check('C39: a Discord-first entry with socials never silently gains a camera or yields to a folded match',
+        !olderResult.labeled.length && !olderResult.appended[0]?.discordUserId && olderResult.directory.length === 3);
+      const both = D.autoPopulate({ directory: twins, users: { 21: { username: 'Alpha' }, 22: { username: 'Alpha' } } });
+      check('C39: two simultaneous Discord names cannot claim one placeholder by ID order',
+        !both.changed && !both.linked.length && both.suggested.length === 2);
       const keepPending = D.autoPopulate({ directory: [voiceFirst('Zed', '21'), ...oldA], labels: ['Alpha', 'Zed'] });
       check('The cap protects a Discord-first entry waiting to take a label later in the same pass',
         keepPending.evicted.join() === '1' && keepPending.labeled[0]?.index === 0 && keepPending.directory[0].vdoLabel === 'Zed' &&
