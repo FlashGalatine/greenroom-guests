@@ -10,7 +10,7 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "start": "node discord-bridge.mjs"
+    "start": "node discord-bridge.mjs --profile-dir=."
   },
   "dependencies": {
     "@discordjs/voice": "^0.19.2",

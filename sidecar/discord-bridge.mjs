@@ -28,20 +28,19 @@
 // Run:  start-discord-bridge.bat  ·  npm run bridge (repo root)  ·  the optional
 //       "Discord Bridge Start" SB action. Requires Node >= 22.12 (discord.js 14 /
 //       @discordjs/voice 0.19 floor) and `npm install` in sidecar/.
-// Args: --sb-ws-url=ws://127.0.0.1:8080/ · --guard-port=7495 · --exit-on-sb-close=1|0
-//       (an argument wins over the matching environment variable below)
-// Env:  SB_WS_URL (default ws://127.0.0.1:8080/) · SB_WS_PORT (the port of that default) · GREENROOM_GUARD_PORT (7495)
-//       GREENROOM_EXIT_ON_SB_CLOSE (1/0 — override settings.exitOnSbClose) ·
-//       GREENROOM_SB_EXIT_GRACE_MS (default 8000, the leave-when-SB-closes window)
-//       DISCORD_BRIDGE_CONFIG / DISCORD_BRIDGE_TOKENS (test hooks: file paths)
+// Standard launchers use --profile-dir with bridge-profile.json, discord-voice-config.json
+// and discord-tokens.json together. See docs/STREAMERBOT-SETUP.md for managed launches
+// with both file paths, an explicit instance name and a separate guard port.
+// Env:  GREENROOM_SB_EXIT_GRACE_MS (default 8000, the leave-when-SB-closes window)
 //       DISCORD_BRIDGE_API (test hook: a loopback http URL used as Discord's REST base)
 //       GREENROOM_TEST_HOOKS=1 (test hooks: the test-* commands, GREENROOM_BRIDGE_VERSION,
 //       GREENROOM_REFUSAL_MS: how long the refusal of a USE stays on the status line)
 //
 // ONE POLICY FOR CRASHES AND EXITS (GRN-129): every way out goes through shutdown(code): signals, the quit
-// command, exit-on-SB-close and a crash. It sets `stopping` first (nothing else is pushed), closes the guard,
+// command, exit-on-SB-close and a crash. It sets `stopping` first (nothing else is pushed), holds the guard until exit,
 // leaves voice once, sends ONE clearing state (stopped, hb 0, no users) to Streamer.bot and exits from the send
 // callback (not sooner than 300 ms, not later than 3.5 s: the config and token writes in flight get up to 2 s to land first).
+// If the console worker will not drain, forced termination can return a nonzero status.
 // An unhandled rejection is logged and the bridge goes on;
 // an uncaught exception shuts down with code 1 and the error in rpc.error.
 
@@ -53,7 +52,8 @@ import { resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import WebSocket from 'ws';
-import { scheduleOpen, scheduleWindow, scheduleNextStart } from './schedule.mjs';
+import { bridgeOptions } from './bridge-profile.mjs';
+import { scheduleOpen, currentInterval, scheduleNextStart } from './schedule.mjs';
 import { DEFAULT_SETTINGS, sanitizeSettings, digitsOnly, cutName, parseJson, parseJsonLossless, normalizeFavorite, SNOWFLAKE_RE } from './settings.mjs';
 
 // Node first, then the heavy imports: an old Node says so instead of failing inside discord.js (GRN-22).
@@ -68,22 +68,12 @@ const { Client, GatewayIntentBits, ChannelType, Status } = await import('discord
 const { joinVoiceChannel, VoiceConnectionStatus, VoiceConnectionDisconnectReason, entersState } = await import('@discordjs/voice');
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const CONFIG_PATH = process.env.DISCORD_BRIDGE_CONFIG || resolve(__dirname, 'discord-voice-config.json');
+let profile;
+try { profile = bridgeOptions(); }
+catch (e) { process.stderr.write('Greenroom bridge: ' + e.message + '\n'); process.exit(1); }
+const { config: CONFIG_PATH, tokens: TOKENS_PATH, sbWsUrl: SB_WS_URL, guardPort: GUARD_PORT } = profile;
 const EXAMPLE_PATH = resolve(__dirname, 'discord-voice-config.example.json');
-// Secrets (the bot token) live in a SEPARATE gitignored file — never in config.
-const TOKENS_PATH = process.env.DISCORD_BRIDGE_TOKENS || resolve(__dirname, 'discord-tokens.json');
 const TEST_HOOKS = process.env.GREENROOM_TEST_HOOKS === '1';
-// The command line wins over the environment (GRN-142): `--name=value`.
-const argOf = (name) => {
-  const p = `--${name}=`;
-  const hit = process.argv.slice(2).find((a) => a.startsWith(p));
-  return hit === undefined ? undefined : hit.slice(p.length);
-};
-const SB_WS_URL = argOf('sb-ws-url') || process.env.SB_WS_URL || `ws://127.0.0.1:${process.env.SB_WS_PORT || 8080}/`;
-// Single-instance guard: a second launch (double-click + SB action) exits cleanly
-// instead of double-pushing and fighting over the voice connection. The guard speaks:
-// it sends a banner (name, pid, version) so a newer build can replace an older one (GRN-22, GRN-110).
-const GUARD_PORT = Number(argOf('guard-port')) || Number(process.env.GREENROOM_GUARD_PORT) || 7495;
 const VERSION = (() => {
   if (TEST_HOOKS && process.env.GREENROOM_BRIDGE_VERSION) return String(process.env.GREENROOM_BRIDGE_VERSION);
   try { return String(JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf8')).version || '0.0.0'); } catch { return '0.0.0'; }
@@ -105,9 +95,11 @@ const TIMING = (() => {
     loginStartMs: 5000, loginCapMs: 300000, // the login retry: 5 s, doubling, up to 5 minutes
     speakingStaleMs: 300000, // no speaking start for this long with someone unmuted in the call: rpc.speakingStale
     stuckGlowMs: 180000,     // a glow that has been on this long with no end: rpc.speakingStale
+    connectReadMs: 0,        // (test hook) pause a Connect while it reads credentials
     writeDelayMs: 0,         // (test hook) a slow disk: every atomic write waits this long before its rename
     scheduleTickMs: 30000,   // how often the join schedule is looked at (a window opening is noticed within this long)
-    sbHelloMs: 2000,         // Streamer.bot greets a connection with a Hello; the bridge waits this long for it before it says there was none
+    sbHelloMs: 2000, sbAuthAckMs: 5000, sbSubscribeMs: 5000,
+    sbRetryMs: 3000, sbRefusalMs: 15000,
   };
   if (TEST_HOOKS && process.env.GREENROOM_TIMING) {
     try { const o = JSON.parse(process.env.GREENROOM_TIMING); for (const k of Object.keys(t)) if (o[k] !== undefined) t[k] = o[k]; } catch { /* keep the defaults */ }
@@ -162,16 +154,17 @@ let wantVoice = true;        // operator intent: should the bot be in voice? (a 
 // Leave, Clear channel, a removal by Discord or a stop of the bot ends it. The schedule never makes the bot leave. In memory only: a bridge
 // that restarts outside a window does not join until USE or Connect.
 let sessionHeld = false;
-let lastWindow = -1;     // the open window as the last tick saw it (its weekday, -1 for none): a change to today's window, or from none, is "a window opened"
+let lastWindow = -1;     // actual opening instant (ms), or -1 outside a window
 let scheduleTimer = null;
 // The clock the schedule reads. The test hooks can set it (GREENROOM_NOW at start, the `test-clock` command later); it keeps running from there.
 let clockOffset = (() => { const t = TEST_HOOKS && process.env.GREENROOM_NOW ? new Date(process.env.GREENROOM_NOW).getTime() : NaN; return Number.isFinite(t) ? t - Date.now() : 0; })();
 const nowMs = () => Date.now() + clockOffset;
 const scheduleOn = () => !!(state.settings.schedule && state.settings.schedule.enabled);
 const scheduleIsOpen = () => scheduleOpen(state.settings.schedule, new Date(nowMs()));
-const scheduleWindowNow = () => scheduleWindow(state.settings.schedule, new Date(nowMs()));
+const scheduleWindowNow = () => currentInterval(state.settings.schedule, new Date(nowMs()))?.start ?? -1;
 const scheduleAllows = () => !scheduleOn() || sessionHeld || scheduleIsOpen();
-let useSeq = 0;              // the newest USE: a check that finishes for an older one is dropped (GRN-204)
+let pendingUse = null;       // each request owns a distinct target object, even for a repeated USE
+let voiceIntent = 0;         // a login may finish after Leave or a newer channel choice
 let joinGen = 0;             // the newest join, leave or stop: an older join that is still waiting does nothing more
 let currentRefused = false;  // the saved current channel failed its check (at login or at a rejoin) for a configuration reason: not joined (payload `currentRefused`)
 let refusalText = '';        // the text of the refusal of the last USE while it is on the status line
@@ -180,7 +173,8 @@ let refusalTimer = null;
 // in discord.js, so the frame is where their name comes from. Refreshed by every frame, bounded.
 const seenUsers = new Map();
 const SEEN_USERS_MAX = 300;
-const looking = new Set();   // guests whose name is being looked up (REST)
+const looking = new Map();   // id -> client performing the REST lookup
+const waitingGuests = new Map(); // current roster only, in arrival order
 // Voice recovery (GRN-49): the intended target is state.current while wantVoice is true (set by USE and Connect, cleared by Leave).
 let rejoinTimer = null;      // the backoff before the next rejoin
 let rejoinStep = 0;          // how many rejoins in a row have been scheduled (reset by Ready, USE, Connect, Leave)
@@ -202,14 +196,12 @@ let sbWs = null;
 let sbReconnectTimer = null;
 let sbMsgId = 0;
 let sbEverConnected = false;  // gate exit-on-close on having actually reached SB
-let sbSubOk = false;          // the Subscribe was acknowledged ok: only now is state sent
-let sbSessionOn = false;      // this socket's session began: Hello was genuine (and the password, if one was needed, accepted) and the Subscribe went out
+let sbPhase = 'idle';
 let sbSecret = '';            // the Streamer.bot password while a handshake uses it: removed from every log line (it is never logged)
 // GREENROOM_ALLOW_MOCK=1 (the tests): a peer that says it is the Greenroom mock, or says nothing, is served anyway.
 const ALLOW_MOCK = process.env.GREENROOM_ALLOW_MOCK === '1';
 let sbGoneTimer = null;       // grace countdown to graceful shutdown after SB drops
-let sbLastTry = false;        // the one last connect at the end of the exit grace window is running
-let sbLost = false;           // the SB socket closed after having been open, and has not been open again
+let sbLastTry = null;        // timeout of the final retry after the exit grace window
 
 // Throttle the voice feed: leading-edge push + ~100ms trailing coalesce.
 const PUSH_MIN_MS = 100;
@@ -217,8 +209,6 @@ let pushTimer = null;
 let pushPending = false;
 let heartbeatTimer = null;   // a push every HEARTBEAT_MS, so the overlays can tell a live bridge from a dead one (hb in the payload)
 let stopping = false;        // shutdown(code) has begun: nothing else is pushed, and nothing starts
-let guardServer = null;      // the single-instance guard (acquireGuard)
-const guardSockets = new Set();
 const logins = new WeakMap(); // Client -> { settled, destroyWanted }: a client is destroyed only after its login settles (GRN-130)
 let loginRetryTimer = null;   // the backoff before the next login attempt after a failed one (GRN-52)
 
@@ -371,11 +361,10 @@ async function init() {
 
   startScheduleTimer();
 
-  // Load the gitignored bot token and, if enabled, start the bot at startup.
+  // Defer automatic login until this profile has a confirmed Streamer.bot subscription.
   const t = await loadTokens();
   if (t.status === 'ok') {
     creds = { botToken: String(t.tokens.botToken ?? '').trim(), enabled: t.tokens.enabled === true };
-    if (creds.enabled && creds.botToken) startBot();
   } else if (t.status === 'missing') log('No discord-tokens.json yet — create it to enable the bot (docs/STREAMERBOT-SETUP.md)');
   else { rpc.error = t.status === 'unreadable' ? TOKENS_LOCKED : TOKENS_BAD; log('discord-tokens.json could not be read'); }
 }
@@ -437,6 +426,7 @@ async function removeFavorite(id) {
   if (state.favorites.length === before) return false;
   // Removing the favorite that is the current channel makes the bot leave it (GRN-153), unless another favorite (a duplicate) still names it.
   const names = (f, c) => f.serverId === c.serverId && f.channelId === c.channelId;
+  if (pendingUse && names(gone, pendingUse) && !state.favorites.some((f) => names(f, pendingUse))) pendingUse = null;
   if (gone && state.current && names(gone, state.current) && !state.favorites.some((f) => names(f, state.current))) {
     state.current = null;
     currentRefused = false;
@@ -463,6 +453,10 @@ async function checkTarget(serverId, channelId) {
     if (!channel.isVoiceBased()) return { error: 'That channel is not a voice channel.', permanent: true };
     // Permissions first (a configuration problem: the operator fixes it). discord.js folds the user limit into `joinable`; it is checked on its
     // own below, because a full channel is not permanent.
+    const me = guild.members.me;
+    if (me?.communicationDisabledUntilTimestamp > Date.now() && !channel.permissionsFor(b.user)?.has('Administrator', false)) {
+      return { error: 'The bot is timed out. The bridge will retry the saved channel.', permanent: false };
+    }
     if (!canConnect(channel, b)) return { error: 'The bot cannot join that channel — give it View Channel + Connect there.', permanent: true };
     // discord.js counts only the members it has cached against the user limit, and that includes the bot's own (possibly stale) seat while a
     // guest invited into the call is none: count the voice states other than the bot's. Someone with Move Members can join a full channel
@@ -483,8 +477,7 @@ function canConnect(channel, b) {
     const perms = channel.permissionsFor(b.user);
     if (!perms) return false;
     if (perms.has('Administrator', false)) return true; // (allows joining even when timed out)
-    const me = channel.guild.members.me;
-    return !!me && (me.communicationDisabledUntilTimestamp || 0) < Date.now() && perms.has('Connect', false);
+    return !!channel.guild.members.me && perms.has('Connect', false);
   } catch { return false; }
 }
 // A configuration problem (the server, the channel or the permission is wrong) waits for the operator; anything else (the network,
@@ -528,13 +521,17 @@ async function setCurrent(serverId, channelId) {
   const sId = String(serverId ?? '').replace(/\D/g, '');
   const cId = String(channelId ?? '').replace(/\D/g, '');
   const next = sId && cId ? { serverId: sId, channelId: cId } : null;
-  const seq = ++useSeq;
+  pendingUse = null;
   let checked = null;
   if (next && online()) {
+    pendingUse = next;
+    const client = bot;
     checked = await checkTarget(sId, cId);
-    if (seq !== useSeq) return state.current;
+    if (pendingUse !== next || bot !== client || stopping) return state.current;
+    pendingUse = null;
     if (checked.error) { refuse(checked.error); return state.current; }
   }
+  voiceIntent++;
   state.current = next;
   currentRefused = false;
   // The change is used whatever the write result (GRN-68): the save is started first (it is queued, so the order of saves is the order of
@@ -633,9 +630,12 @@ function persistTokens() {
 // or Reset auth that comes while the file is being read wins over the one before it (tokenSeq).
 let tokenSeq = 0;
 async function connectRpc() {
+  pendingUse = null;
   const my = ++tokenSeq;
+  const intent = ++voiceIntent;
+  if (TIMING.connectReadMs) await sleep(TIMING.connectReadMs);
   const t = await loadTokens();
-  if (my !== tokenSeq) return;
+  if (my !== tokenSeq || stopping) return;
   let note = '';
   if (t.status === 'ok') creds.botToken = String(t.tokens.botToken ?? '').trim();
   else if (t.status === 'missing') creds.botToken = '';
@@ -647,13 +647,19 @@ async function connectRpc() {
     return;
   }
   creds.enabled = true;
-  wantVoice = true;
-  voiceParked = false; // Connect is the operator acting: a bot that was parked after a kick may rejoin
+  // Leave cancels voice, not authentication. Keep a newer decision across
+  // the client restart, including whether it holds a session past closing.
+  const fresh = intent === voiceIntent;
+  const hold = fresh || sessionHeld;
+  if (fresh) {
+    wantVoice = true;
+    voiceParked = false;
+  }
   loginStep = 0;
   rpc.error = note;
   const saved = persistTokens().catch((e) => log(`tokens not saved: ${e && e.code}`)); // (rpc.configWarning says so; the bot starts whatever the write result, GRN-68)
   stopBot();
-  sessionHeld = true; // Connect joins whatever the schedule says (the operator acting)
+  sessionHeld = hold;
   startBot();
   await saved;
 }
@@ -662,6 +668,9 @@ async function connectRpc() {
 // disconnect (not a kick). Clears the intent (kept in memory only: a bridge restart wants voice again), cancels a pending rejoin,
 // and USE/Connect brings it back. With no connection to close, a bot that Discord still shows in the call is told to leave (GRN-150).
 function leaveVoice() {
+  voiceIntent++;
+  pendingUse = null;
+  lastWindow = scheduleWindowNow();
   wantVoice = false;
   sessionHeld = false;
   joinGen++; // a join that is still checking its target must not bring the bot back
@@ -692,6 +701,7 @@ function leaveGateway(guildId) {
 // Reset auth: disable the bot and stop it. The token file is NOT blanked (a forged bus command must not be able to erase the token; deleting
 // the file by hand forgets it): only `enabled` goes to false (GRN-18). The bot is stopped before the file is written, and whatever the write result (GRN-68).
 async function resetAuth() {
+  pendingUse = null;
   tokenSeq++; // a Connect that is still reading the token file gives way to this
   creds.enabled = false;
   stopBot();
@@ -810,6 +820,7 @@ function destroyClient(b) {
 }
 
 function stopBot() {
+  pendingUse = null;
   joinGen++;
   sessionHeld = false; // (Connect sets it again after this)
   readyGuildIds = null;
@@ -858,10 +869,9 @@ function logScheduleWait() {
 // onBotReady). A window that starts while another is still open (a 24 hour day before it) is an opening too; one that ends while an older
 // one is still open is not. A window that closes changes nothing but the status in the feed.
 function scheduleTick() {
-  const now = new Date(nowMs());
-  const win = scheduleWindow(state.settings.schedule, now);
+  const win = scheduleWindowNow();
   if (win === lastWindow) return;
-  const opened = win >= 0 && (lastWindow < 0 || win === now.getDay());
+  const opened = win >= 0 && win > lastWindow;
   lastWindow = win;
   if (opened && scheduleOn() && !stopping) {
     wantVoice = true;
@@ -884,6 +894,7 @@ function startScheduleTimer() {
 // ── Voice channel join + roster ─────────────────────────────────────────────
 
 function destroyVoice() {
+  waitingGuests.clear();
   if (voiceConn) {
     const c = voiceConn; voiceConn = null;
     clearVoiceWatch(c);
@@ -927,7 +938,7 @@ function onVoiceLost(conn, park, detail, neverReady) {
   if (voiceConn !== conn) return;
   destroyVoice();
   voiceParked = park;
-  if (park) sessionHeld = false; // Discord removed the bot: the session is over (USE, Connect or the next window starts another)
+  if (park) { sessionHeld = false; lastWindow = scheduleWindowNow(); } // Discord removed the bot: the session is over (USE, Connect or the next window starts another)
   rpc.error = park
     ? `Removed from voice (${detail}) — press USE to rejoin.`
     : 'Voice connection lost, rejoining…' + (neverReady ? ' If it keeps failing: check that the bot has View Channel + Connect on that channel and that the channel has room, or that Discord is not having an outage.' : '');
@@ -1002,8 +1013,9 @@ function reconcileVoice(reidentified) {
 function reseedCurrent() {
   const g = bot && state.current && bot.guilds.cache.get(state.current.serverId);
   const ch = g && currentChannelId && g.channels.cache.get(currentChannelId);
-  if (ch && ch.isVoiceBased()) seedFromChannel(ch, true);
-  else voiceUsers = {};
+  currentUnreadable = !ch || !ch.isVoiceBased() || ch.type === ChannelType.GuildStageVoice;
+  if (!currentUnreadable) seedFromChannel(ch, true);
+  else { waitingGuests.clear(); voiceUsers = {}; speakingSince.clear(); }
   schedulePush();
 }
 
@@ -1021,6 +1033,7 @@ function onGuildDelete(g) {
   cancelVoiceRejoin();
   destroyVoice();
   voiceParked = true;
+  lastWindow = scheduleWindowNow();
   sessionHeld = false;
   rpc.error = 'Bot was removed from that server';
   log(rpc.error);
@@ -1157,6 +1170,7 @@ function userAvatar(u) {
 
 // Rebuild the roster from discord.js's cache. `keep` carries the speaking flags of people who are still there.
 function seedFromChannel(channel, keep = false) {
+  waitingGuests.clear();
   const prev = keep ? voiceUsers : {};
   voiceUsers = {};
   const members = channel.members; // Collection<id, GuildMember> currently in voice
@@ -1173,25 +1187,41 @@ function seedFromChannel(channel, keep = false) {
     if ((seen && seen.bot) || (user && user.bot)) continue;
     if (seen) voiceUsers[vs.id] = guestRow(seen.username, seen.avatarUrl, vs);
     else if (user) voiceUsers[vs.id] = guestRow(userName(user), userAvatar(user), vs);
-    else lookupGuest(vs.id, channel.guild.id); // nobody has said who this is: ask Discord; the row is added when it answers
+    else if (looking.get(vs.id) !== bot) waitingGuests.set(vs.id, channel.guild.id);
   }
+  // A join installs currentChannelId just after seeding. Validate the queue against that id.
+  if (waitingGuests.size) queueMicrotask(drainGuests);
   if (keep) for (const id of Object.keys(voiceUsers)) if (prev[id] && prev[id].speaking) voiceUsers[id].speaking = true;
   for (const id of [...speakingSince.keys()]) if (!voiceUsers[id]) speakingSince.delete(id);
+}
+
+function guestState(b, guildId, id) {
+  if (!b || stopping || bot !== b || !currentChannelId || currentUnreadable) return null;
+  const vs = b.guilds.cache.get(guildId)?.voiceStates.cache.get(id);
+  return vs && vs.channelId === currentChannelId && !vs.member ? vs : null;
+}
+function drainGuests() {
+  for (const [id, guildId] of waitingGuests) {
+    if (looking.size >= 25) return;
+    if (looking.has(id)) continue;
+    waitingGuests.delete(id);
+    if (!guestState(bot, guildId, id) || voiceUsers[id]?.username) continue;
+    looking.set(id, bot);
+    lookupGuest(bot, id, guildId).finally(() => {
+      looking.delete(id);
+      drainGuests();
+    });
+  }
 }
 
 // Who is this user? (a guest who was already in the call when the bridge joined: no frame has told us). The row is added when Discord
 // answers, if they are still in the working channel; a bot is never listed. If the lookup fails they are listed without a name (the
 // overlay shows the id), since they are in the call.
-async function lookupGuest(id, guildId) {
-  if (looking.has(id) || looking.size >= 25) return;
-  const b = bot;
-  looking.add(id);
+async function lookupGuest(b, id, guildId) {
   let user = null;
   try { user = await b.users.fetch(id); } catch (e) { log(`user lookup ${id} failed: ${clean(e && e.message, 80)}`); }
-  looking.delete(id);
-  if (stopping || bot !== b || !currentChannelId) return;
-  const vs = b.guilds.cache.get(guildId)?.voiceStates.cache.get(id);
-  if (!vs || vs.channelId !== currentChannelId || vs.member) return; // gone, moved, or a cached member by now
+  const vs = guestState(b, guildId, id);
+  if (!vs) return;
   if (user && user.bot) { if (voiceUsers[id]) { delete voiceUsers[id]; schedulePush(); } return; }
   if (voiceUsers[id] && voiceUsers[id].username) return; // a frame named them meanwhile
   voiceUsers[id] = guestRow(user ? userName(user) : '', user ? userAvatar(user) : buildAvatarUrl(id, null), vs, voiceUsers[id]);
@@ -1211,7 +1241,7 @@ function onVoiceStateUpdate(oldState, newState) {
         const ch = newState.channel;
         // A Stage has speakers and an audience that this bridge cannot read (GRN-80): the roster is empty there, and nobody in it is listed.
         currentUnreadable = !ch || !ch.isVoiceBased() || ch.type === ChannelType.GuildStageVoice;
-        if (!currentUnreadable) seedFromChannel(ch, true); else { voiceUsers = {}; speakingSince.clear(); }
+        if (!currentUnreadable) seedFromChannel(ch, true); else { waitingGuests.clear(); voiceUsers = {}; speakingSince.clear(); }
         schedulePush();
       }
       return;
@@ -1335,30 +1365,43 @@ function buildAvatarUrl(userId, avatarHash) {
 
 const sbOpen = () => !!sbWs && sbWs.readyState === WebSocket.OPEN;
 // Open, past its Hello (and password) and with its Subscribe acknowledged: the only state frames are sent in.
-const sbReady = () => sbOpen() && sbSessionOn && sbSubOk;
+const sbReady = () => sbOpen() && sbPhase === 'ready';
 // b64(sha256(b64(sha256(password + salt)) + challenge)): the documented value of an Authenticate request.
 const b64sha256 = (t) => createHash('sha256').update(t).digest('base64');
 const sbAuthValue = (password, salt, challenge) => b64sha256(b64sha256(password + salt) + challenge);
 
-// Streamer.bot's Hello (GRN-195, GRN-06). A peer that says it is the Greenroom mock is not served unless GREENROOM_ALLOW_MOCK=1. When Hello
-// carries an authentication block and discord-tokens.json holds an sbPassword, the bridge authenticates and starts the session when the
-// Authenticate is acknowledged ok; with no password it carries on as before (a Streamer.bot that does not enforce still serves it, and a
-// refused Subscribe is logged). A refused password is a visible failure and no session. The password is read from the file at every connect
-// (S14's loadTokens), kept only while the handshake runs, and never logged or pushed.
-let sbHelloTimer = null;
+// Bind every connection independently. Neither TCP open nor a sent Subscribe is
+// permission to start Discord, accept commands, publish state or cancel an exit.
+let sbDeadline = null;
 let sbSubId = null;
 let sbAuthId = null;
+
+function retirePeer(sock, reason) {
+  if (sbWs !== sock || sbPhase === 'closed') return;
+  sbPhase = 'closed';
+  clearTimeout(sbDeadline);
+  sbSecret = '';
+  log(reason);
+  sock.terminate();
+}
+function waitForPeer(sock, phase, ms, message) {
+  clearTimeout(sbDeadline);
+  sbPhase = phase;
+  sbDeadline = setTimeout(() => retirePeer(sock, message), ms);
+}
 async function onSbHello(sock, m) {
-  if (sbWs !== sock || sbSessionOn || sbAuthId) return;
-  if (sbHelloTimer) { clearTimeout(sbHelloTimer); sbHelloTimer = null; }
-  const info = m.info && typeof m.info === 'object' ? m.info : {};
-  const mock = info.source === 'mock';
-  if (mock && !ALLOW_MOCK) {
-    log('the peer at ' + SB_WS_URL + ' says it is the Greenroom mock Streamer.bot (Hello info.source "mock"), not Streamer.bot: not subscribing. (GREENROOM_ALLOW_MOCK=1 is for the tests.)');
-    return;
+  if (sbWs !== sock || stopping || !sbOpen()) return;
+  if (m.info?.source === 'mock' && !ALLOW_MOCK) {
+    return retirePeer(sock, 'The peer says it is the Greenroom mock Streamer.bot: not subscribing.');
   }
+  if (m.info?.name !== profile.instance) return retirePeer(sock, 'Unexpected Streamer.bot instance name. Check the bridge profile.');
+  if (sbPhase !== 'hello') return;
   const a = m.authentication;
-  if (!(a && typeof a === 'object' && typeof a.salt === 'string' && typeof a.challenge === 'string')) { startSbSession(sock); return; }
+  if (a == null) return startSbSession(sock);
+  if (typeof a.salt !== 'string' || typeof a.challenge !== 'string' || !a.salt || !a.challenge) {
+    return retirePeer(sock, 'Invalid Streamer.bot authentication challenge.');
+  }
+  waitForPeer(sock, 'reading', TIMING.sbAuthAckMs, 'Timed out reading the Streamer.bot password.');
   let password = '';
   let notText = false;
   try {
@@ -1368,7 +1411,7 @@ async function onSbHello(sock, m) {
       else if (t.tokens.sbPassword !== undefined && t.tokens.sbPassword !== null) notText = true; // a number or an object: write the password in quotes
     }
   } catch { /* no password */ }
-  if (sbWs !== sock || sbSessionOn) return;
+  if (sbWs !== sock || sbPhase !== 'reading' || stopping || !sbOpen()) return;
   if (!password) {
     log(notText
       ? 'Streamer.bot has Authentication on and sbPassword in discord-tokens.json is not text (write the password in quotes): carrying on without one (Streamer.bot refuses the bridge if Enforce is on).'
@@ -1378,88 +1421,82 @@ async function onSbHello(sock, m) {
   }
   sbSecret = password;
   sbAuthId = String(++sbMsgId);
+  waitForPeer(sock, 'auth', TIMING.sbAuthAckMs, 'Streamer.bot did not acknowledge Authenticate.');
   try { sock.send(JSON.stringify({ request: 'Authenticate', id: sbAuthId, authentication: sbAuthValue(password, a.salt, a.challenge) })); }
-  catch { sbAuthId = null; sbSecret = ''; }
+  catch { retirePeer(sock, 'Could not authenticate to Streamer.bot.'); }
 }
-function onSbAck(sock, m) {
-  if (sbWs !== sock) return;
-  const ok = typeof m.status !== 'string' || m.status === 'ok';
-  if (sbAuthId && m.id === sbAuthId) {
-    sbAuthId = null;
-    sbSecret = '';
-    if (ok) { log('Streamer.bot accepted the password.'); startSbSession(sock); }
-    else log(`Streamer.bot refused the password (sbPassword in discord-tokens.json): not subscribing. ${clean(m.error || m.status, 100)}`);
-    return;
-  }
-  if (sbSubId && m.id === sbSubId) {
-    sbSubId = null;
-    if (ok) {
-      sbSubOk = true;
-      log(`Connected to Streamer.bot at ${SB_WS_URL}`);
-      // Hand the current roster to a freshly (re)connected SB: through the same 100 ms window as every other push, so a burst of
-      // changes at connect is one frame (GRN-02).
-      if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; }
-      pushPending = false;
-      schedulePush();
-      return;
-    }
-    // A refused Subscribe ends the session: nothing is sent (every push would be refused and logged again) until the next connection.
-    sbSessionOn = false;
-    log(`Streamer.bot refused the Subscribe: ${clean(m.error || m.status, 100)} (is Authentication on with Enforce, and sbPassword missing or wrong in discord-tokens.json? Fix it and restart the bridge.)`);
-    return;
-  }
-  if (!ok) log(`Streamer.bot refused a request: ${clean(m.error || m.status, 100)}`);
-}
+
 function startSbSession(sock) {
-  if (sbWs !== sock || sbSessionOn || sock.readyState !== WebSocket.OPEN) return;
-  sbSessionOn = true;
-  // Lowercase `general` is the project's convention (delivered events carry capitalized 'General'; Streamer.bot 1.0.7
-  // accepts any casing for the key, and only subscribed clients receive events).
   sbSubId = String(++sbMsgId);
-  sock.send(JSON.stringify({ request: 'Subscribe', id: sbSubId, events: { general: ['Custom'] } }));
+  waitForPeer(sock, 'subscribe', TIMING.sbSubscribeMs, 'Streamer.bot did not acknowledge Subscribe.');
+  try { sock.send(JSON.stringify({ request: 'Subscribe', id: sbSubId, events: { general: ['Custom'] } })); }
+  catch { retirePeer(sock, 'Could not subscribe to Streamer.bot.'); }
+}
+
+function onSbAck(sock, m) {
+  // Keep the ids until close. A late refusal invalidates even a ready session.
+  if (m.id === sbAuthId) {
+    sbSecret = '';
+    if (m.status !== 'ok') return retirePeer(sock, 'Streamer.bot refused the password (sbPassword in discord-tokens.json).');
+    if (sbPhase === 'auth') {
+      log('Streamer.bot accepted the password.');
+      startSbSession(sock);
+    }
+    return;
+  }
+  if (m.id !== sbSubId) {
+    if (m.status === 'error') log('Streamer.bot refused a request.');
+    return;
+  }
+  if (m.status !== 'ok') return retirePeer(sock, 'Streamer.bot refused the Subscribe. Check sbPassword and authentication settings.');
+  if (sbPhase !== 'subscribe') return;
+  clearTimeout(sbDeadline);
+  sbPhase = 'ready';
+  const first = !sbEverConnected;
+  sbEverConnected = true;
+  if (sbGoneTimer) { clearTimeout(sbGoneTimer); sbGoneTimer = null; log('Streamer.bot reconnected — cancelling shutdown.'); }
+  if (sbLastTry) {
+    clearTimeout(sbLastTry);
+    sbLastTry = null;
+    log('Streamer.bot reconnected on the last attempt — staying up.');
+  }
+  log(`Connected to Streamer.bot at ${SB_WS_URL}`);
+  schedulePush();
+  heartbeatTimer = setInterval(schedulePush, HEARTBEAT_MS);
+  if (first && creds.enabled && creds.botToken) startBot();
 }
 
 function connectSb() {
-  if (stopping || (sbWs && (sbWs.readyState === WebSocket.OPEN || sbWs.readyState === WebSocket.CONNECTING))) return;
+  if (stopping || sbWs) return;
   try {
-    // handshakeTimeout: a connect that hangs half-open logs an error and is retried (GRN-142).
     const sock = new WebSocket(SB_WS_URL, { handshakeTimeout: 5000 });
     sbWs = sock;
     sock.on('open', () => {
-      if (sbReconnectTimer) { clearTimeout(sbReconnectTimer); sbReconnectTimer = null; }
-      sbEverConnected = true;
-      // SB is back (or up for the first time) — cancel any pending exit countdown.
-      const wasLost = sbLost; sbLost = false;
-      if (sbGoneTimer) { clearTimeout(sbGoneTimer); sbGoneTimer = null; log('Streamer.bot reconnected — cancelling shutdown.'); }
-      else if (wasLost && shouldExitOnSbClose()) log('Streamer.bot reconnected on the last attempt — staying up.');
-      // Streamer.bot greets every connection with a Hello. The bridge acts on nothing before it has seen a genuine one (GRN-195).
-      sbSessionOn = false; sbSubOk = false;
-      sbSecret = '';
-      sbAuthId = null; sbSubId = null; // (ids belong to a socket: one left over from an interrupted handshake must not block the next)
-      if (sbHelloTimer) clearTimeout(sbHelloTimer);
-      sbHelloTimer = setTimeout(() => {
-        sbHelloTimer = null;
-        if (sbWs !== sock || sbSessionOn) return;
-        if (ALLOW_MOCK) { log('no Streamer.bot Hello (GREENROOM_ALLOW_MOCK=1: carrying on)'); startSbSession(sock); }
-        else log(`no Streamer.bot Hello within ${TIMING.sbHelloMs} ms: not subscribing. Is ${SB_WS_URL} Streamer.bot's WebSocket Server?`);
-      }, TIMING.sbHelloMs);
+      if (sock !== sbWs || stopping) return sock.terminate();
+      waitForPeer(sock, 'hello', TIMING.sbHelloMs, `no Streamer.bot Hello within ${TIMING.sbHelloMs} ms: not subscribing.`);
     });
     sock.on('close', () => {
-      if (sbHelloTimer && sbWs === sock) { clearTimeout(sbHelloTimer); sbHelloTimer = null; }
-      if (sbWs === sock) { sbWs = null; sbSessionOn = false; sbSubOk = false; sbSecret = ''; sbAuthId = null; sbSubId = null; }
-      if (sbEverConnected) sbLost = true;
-      armSbGoneTimer(); scheduleSbReconnect();
+      if (sbWs !== sock) return;
+      const rejected = sbPhase === 'closed';
+      clearTimeout(sbDeadline);
+      clearTimeout(pushTimer);
+      clearInterval(heartbeatTimer);
+      sbWs = sbAuthId = sbSubId = heartbeatTimer = pushTimer = null;
+      pushPending = false;
+      sbSecret = '';
+      sbPhase = 'idle';
+      armSbGoneTimer();
+      scheduleSbReconnect(rejected);
     });
-    sock.on('error', (e) => { log(`SB WS error: ${e.message} — is SB's WebSocket Server on ${SB_WS_URL}?`); });
+    sock.on('error', () => log(`SB WS error — is Streamer.bot's WebSocket Server on ${SB_WS_URL}?`));
     sock.on('message', (raw) => {
+      if (sbWs !== sock || stopping || !sbOpen() || sbPhase === 'closed') return;
       try {
         let m;
         try { m = JSON.parse(raw.toString()); } catch { return; }
         if (m && m.request === 'Hello') { onSbHello(sock, m); return; }
-        if (m && m.id && !m.event) { onSbAck(sock, m); return; } // request acks
-        // Nothing below is obeyed on a socket whose session has not begun: a peer that was refused (the mock, silence, a refused password) or
-        // is still mid-handshake cannot drive the bridge (GRN-195: commands only after a genuine Hello).
-        if (sbWs !== sock || !sbSessionOn) return;
+        if (m && m.id && !m.event) { onSbAck(sock, m); return; }
+        if (!sbReady()) return;
         if (!(m && m.event && m.event.source === 'General' && m.event.type === 'Custom')) return;
         let d = m.data;
         if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
@@ -1483,40 +1520,29 @@ function connectSb() {
 
 // While the exit-on-SB-close countdown is running the retry is quick (about every 750 ms), so a Streamer.bot that comes back
 // inside the grace window is found well before it ends (GRN-180).
-function scheduleSbReconnect() {
+function scheduleSbReconnect(rejected = false) {
   if (sbReconnectTimer || stopping) return;
-  sbReconnectTimer = setTimeout(() => { sbReconnectTimer = null; connectSb(); }, sbGoneTimer ? 750 : 3000);
+  sbReconnectTimer = setTimeout(() => { sbReconnectTimer = null; connectSb(); }, sbGoneTimer ? 750 : rejected ? TIMING.sbRefusalMs : TIMING.sbRetryMs);
 }
 
-// Opt-in: leave the call + shut down when Streamer.bot closes. The env var wins
-// when set (GREENROOM_EXIT_ON_SB_CLOSE=1/0); otherwise the persisted setting.
 function shouldExitOnSbClose() {
-  const arg = argOf('exit-on-sb-close');
-  if (arg !== undefined && arg !== '') return /^(1|true|yes|on)$/i.test(arg.trim());
-  const env = process.env.GREENROOM_EXIT_ON_SB_CLOSE;
-  if (env !== undefined && env !== '') return /^(1|true|yes|on)$/i.test(env.trim());
-  return state.settings.exitOnSbClose === true;
+  return profile.exitOnSbClose ?? (state.settings.exitOnSbClose === true);
 }
 
-// SB's WS just dropped. If the operator opted in and we had actually been
-// connected (so a never-yet-reached SB during dev doesn't quit us), start a
-// grace countdown. A reconnect within the window clears it (see the open
-// handler); if it fires, SB is gone for good — disconnect from voice and exit
-// so the bot doesn't linger in the channel.
+// Only a confirmed subscription cancels either countdown.
 function armSbGoneTimer() {
   if (stopping || sbLastTry || !shouldExitOnSbClose() || !sbEverConnected || sbGoneTimer) return;
   log(`Streamer.bot connection lost — will leave voice and exit in ${SB_EXIT_GRACE_MS}ms if it doesn't return (exitOnSbClose).`);
   sbGoneTimer = setTimeout(() => {
     sbGoneTimer = null;
-    if (sbOpen()) return; // came back in the meantime
+    if (sbReady()) return; // came back in the meantime
     // One last attempt before giving up: a Streamer.bot that is back but not yet found keeps the bridge alive (GRN-180).
     log('Streamer.bot has not returned within the grace window — one last attempt.');
     if (sbReconnectTimer) { clearTimeout(sbReconnectTimer); sbReconnectTimer = null; }
-    sbLastTry = true; // (the close of this attempt must not start a new countdown)
     connectSb();
-    setTimeout(() => {
-      sbLastTry = false;
-      if (stopping || sbOpen()) return;
+    sbLastTry = setTimeout(() => {
+      sbLastTry = null;
+      if (stopping || sbReady()) return;
       log('Streamer.bot did not return — disconnecting from voice and shutting down.');
       shutdown(0, 'Streamer.bot closed');
     }, 1000);
@@ -1574,6 +1600,7 @@ function schedulePush() {
 }
 
 function payloadOut() {
+  const now = new Date(nowMs());
   return {
     channelId: currentChannelId,
     connected: rpc.connected,
@@ -1590,7 +1617,7 @@ function payloadOut() {
     currentRefused,
     // The join schedule as the bridge sees it now (additive; docs/PROTOCOL.md): on or off, whether a window is open, whether the session is
     // held (a join has begun and is kept whatever the clock says), and when the next window starts (epoch ms; null when no day is ticked).
-    schedule: { enabled: scheduleOn(), open: scheduleIsOpen(), held: sessionHeld, nextStart: scheduleNextStart(state.settings.schedule, new Date(nowMs())) },
+    schedule: { enabled: scheduleOn(), open: scheduleOpen(state.settings.schedule, now), held: sessionHeld, nextStart: scheduleNextStart(state.settings.schedule, now) },
     // Liveness and identity (additive; docs/PROTOCOL.md): a push every `hb` ms while the bridge runs (0 once it is stopping),
     // `stopped` on the last frame it sends, and the build that sent it.
     hb: stopping ? 0 : HEARTBEAT_MS,
@@ -1669,7 +1696,10 @@ function shutdown(code, why) {
   const t0 = Date.now();
   try {
     log(`shutting down (${why})`);
-    closeGuard();                                // first, so a relaunch can take over (GRN-180)
+    // The OS releases the guard on exit, after pending writes and the stopped frame.
+    clearTimeout(sbDeadline);
+    clearTimeout(sbLastTry);
+    clearInterval(scheduleTimer);
     if (sbReconnectTimer) { clearTimeout(sbReconnectTimer); sbReconnectTimer = null; }
     if (sbGoneTimer) { clearTimeout(sbGoneTimer); sbGoneTimer = null; }
     if (pushTimer) { clearTimeout(pushTimer); pushTimer = null; }
@@ -1697,21 +1727,12 @@ function shutdown(code, why) {
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
-const closeGuard = () => {
-  try { guardServer && guardServer.close(); } catch { /* not open */ }
-  for (const s of guardSockets) { try { s.destroy(); } catch { /* gone */ } }
-  guardSockets.clear();
-  guardServer = null;
-};
-
-// What an old holder is asked, and by whom: a banner out, one "quit <version>" line in.
+// Hold the guard until process exit, including while draining on takeover.
 function guardConnection(s) {
-  guardSockets.add(s);
   s.on('error', () => {});
-  s.on('close', () => guardSockets.delete(s));
   s.setTimeout(1000, () => s.destroy());
   setTimeout(() => s.destroy(), 1000).unref?.(); // an absolute lifetime too: a peer that keeps writing does not keep its socket
-  try { s.write(JSON.stringify({ name: 'greenroom-bridge', pid: process.pid, version: VERSION }) + '\n'); } catch { /* peer gone */ }
+  try { s.write(JSON.stringify({ name: 'greenroom-bridge', pid: process.pid, version: VERSION, scope: profile.scope }) + '\n'); } catch { /* peer gone */ }
   s.setEncoding('utf8');
   let buf = '';
   s.on('data', (d) => {
@@ -1719,9 +1740,9 @@ function guardConnection(s) {
     if (buf.length > 200) { s.destroy(); return; }
     const nl = buf.indexOf('\n');
     if (nl < 0) return;
-    const m = /^quit (\S{1,40})$/.exec(buf.slice(0, nl).trim());
+    const m = /^quit (\S{1,40}) ([a-f0-9]{64})$/.exec(buf.slice(0, nl).trim());
     buf = buf.slice(nl + 1);
-    if (m && cmpVersion(m[1], VERSION) > 0) {
+    if (!stopping && m && m[2] === profile.scope && cmpVersion(m[1], VERSION) > 0) {
       log(`a newer bridge (${m[1]}) asked this one (${VERSION}) to quit — leaving voice and exiting.`);
       shutdown(0, 'replaced by a newer bridge');
     }
@@ -1744,7 +1765,7 @@ function readBanner(port, mayAskToQuit = true) {
       let b = null; try { b = JSON.parse(buf.slice(0, nl < 0 ? buf.length : nl)); } catch { /* not ours */ }
       if (b && b.name === 'greenroom-bridge' && typeof b.version === 'string') {
         // a newer build asks the older holder to quit on this same socket (GRN-110)
-        if (mayAskToQuit && cmpVersion(VERSION, b.version) > 0) { s.removeAllListeners('data'); end(b, `quit ${VERSION}`); } else end(b);
+        if (mayAskToQuit && b.scope === profile.scope && cmpVersion(VERSION, b.version) > 0) { s.removeAllListeners('data'); end(b, `quit ${VERSION} ${profile.scope}`); } else end(b);
       } else end(null);
     });
   });
@@ -1759,7 +1780,7 @@ const listenGuard = () => new Promise((res) => {
 
 async function acquireGuard() {
   let got = await listenGuard();
-  if (got.server) { guardServer = got.server; return; }
+  if (got.server) return;
   if (got.err.code !== 'EADDRINUSE') {
     // Never run without the guard: a second bridge on the same bot token would double-push and fight over voice.
     log(`guard port :${GUARD_PORT} cannot be used (${got.err.code || got.err.message}). The bridge will not run without its single-instance guard: choose another port with --guard-port= or GREENROOM_GUARD_PORT.`);
@@ -1772,11 +1793,16 @@ async function acquireGuard() {
   for (let i = 0; !holder && i < 4; i++) {
     await new Promise((r) => setTimeout(r, 300));
     got = await listenGuard();
-    if (got.server) { guardServer = got.server; return; }
+    if (got.server) return;
     holder = await readBanner(GUARD_PORT);
   }
   if (!holder) {
     log(`guard port :${GUARD_PORT} is held by another program or by a Greenroom bridge older than this release (it sends no banner): stop it, or set --guard-port or GREENROOM_GUARD_PORT`);
+    await flushLog(300);
+    process.exit(1);
+  }
+  if (holder.scope !== profile.scope) {
+    log('Guard belongs to another profile or an unscoped build. Stop it manually or choose a separate guard port.');
     await flushLog(300);
     process.exit(1);
   }
@@ -1786,20 +1812,25 @@ async function acquireGuard() {
     process.exit(0);
   }
   log(`a Greenroom bridge ${holder.version} (pid ${holder.pid}) is running: this is ${VERSION}, taking over (it was asked to quit).`);
-  for (let i = 0; i < 24; i++) { // the holder closes its guard first, then leaves voice
+  for (let i = 0; i < 24; i++) { // wait for the previous holder to finish shutting down
     await new Promise((r) => setTimeout(r, 250));
     got = await listenGuard();
-    if (got.server) { guardServer = got.server; return; }
+    if (got.server) return;
     // Someone else took the port meanwhile (two newer builds started together): if that one is as new as this build, it stays; if it is
     // older, readBanner asks it to quit as well.
     const now = await readBanner(GUARD_PORT);
+    if (now && now.scope !== profile.scope) {
+      log('Guard now belongs to another profile. Check the guard port.');
+      await flushLog(300);
+      process.exit(1);
+    }
     if (now && now.pid !== holder.pid && cmpVersion(VERSION, now.version) <= 0) {
       log(`a Greenroom bridge (version ${now.version}, pid ${now.pid}) is already running and is the same version or newer than this one (${VERSION}) — exiting.`);
       await flushLog(300);
       process.exit(0);
     }
   }
-  log(`the bridge ${holder.version} on guard port :${GUARD_PORT} did not quit — stop it (end node.exe) and start again.`);
+  log(`the bridge ${holder.version} on guard port :${GUARD_PORT} did not quit — stop that bridge and start again.`);
   await flushLog(300);
   process.exit(1);
 }
@@ -1816,18 +1847,10 @@ async function main() {
     setTimeout(() => { try { process.kill(process.pid, 'SIGKILL'); } catch { /* fall through */ } process.exit(1); }, 2500).unref?.(); // belt and braces
   });
   log(`Greenroom Discord bridge ${VERSION} starting (config: ${CONFIG_PATH})`);
-  try {
-    const u = new URL(SB_WS_URL);
-    if (u.protocol !== 'ws:' && u.protocol !== 'wss:') throw new Error('the scheme must be ws:// or wss://');
-  } catch (e) {
-    log(`SB_WS_URL / --sb-ws-url "${clean(SB_WS_URL, 100)}" is not a valid ws:// URL (${e.message}): e.g. --sb-ws-url=ws://127.0.0.1:8080/`);
-    await flushLog(300);
-    process.exit(1);
-  }
   await acquireGuard();
+  if (stopping) return;
   await init();
   connectSb();
-  heartbeatTimer = setInterval(schedulePush, HEARTBEAT_MS);
 }
 
 main().catch((e) => { rpc.error = 'Bridge failed to start: ' + ((e && e.message) || e); log(`startup failed: ${(e && e.stack) || e}`); shutdown(1, 'startup failed'); });

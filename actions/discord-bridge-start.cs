@@ -4,7 +4,8 @@
 //
 // HOW TO USE (docs/STREAMERBOT-SETUP.md has the full walkthrough):
 //   1. EDIT THE `BUNDLE` CONST BELOW to your Greenroom sidecar folder (until you do,
-//      the action logs "set BUNDLE" and starts nothing).
+//      the action logs "set BUNDLE" and starts nothing). Create bridge-profile.json
+//      in that folder first. Each installation needs its own profile, guard and files.
 //   2. Streamer.bot -> Actions -> add an action named "Discord Bridge Start";
 //      sub-action Core -> C# -> Execute C# Code; paste everything below.
 //   3. THE REFERENCES STEP (required): compiling as-is fails with
@@ -79,6 +80,11 @@ public class CPHInline
                 CPH.LogWarn("[Discord Bridge Start] discord-bridge.mjs is not in " + BUNDLE + " — that is not the sidecar folder: edit BUNDLE to the sidecar folder inside greenroom-guests");
                 return false;
             }
+            if (!File.Exists(Path.Combine(BUNDLE, "bridge-profile.json")))
+            {
+                CPH.LogWarn("[Discord Bridge Start] bridge-profile.json is missing in " + BUNDLE + " — configure this installation before launching");
+                return false;
+            }
             if (!Directory.Exists(Path.Combine(BUNDLE, "node_modules")))
             {
                 CPH.LogWarn("[Discord Bridge Start] node_modules is missing in " + BUNDLE + " — run 'npm install' in the sidecar folder once, or run start-discord-bridge.bat once, then try again");
@@ -135,7 +141,7 @@ public class CPHInline
     {
         var psi = new ProcessStartInfo();
         psi.FileName = fileName;
-        psi.Arguments = "discord-bridge.mjs";
+        psi.Arguments = "discord-bridge.mjs --profile-dir=.";
         psi.WorkingDirectory = BUNDLE;
         psi.UseShellExecute = true; // do NOT inherit SB's listen sockets (see header)
         psi.WindowStyle = ProcessWindowStyle.Hidden;
