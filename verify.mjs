@@ -2220,12 +2220,16 @@ async function main() {
         noBind.close();
 
         // the guard: a program that holds the port and says nothing, and takeover by a newer build (GRN-22, GRN-110)
-        const foreign = createServer((s) => s.on('error', () => {}));
+        let contacted = false;
+        const foreign = createServer((s) => { contacted = true; s.on('error', () => {}); });
         await new Promise((res) => foreign.listen(0, '127.0.0.1', res));
         const fp = foreign.address().port;
         const d = await rig({ guardPort: fp, noWait: true });
-        const dGone = await d.exited(6000);
-        check('GRN-22: a guard port held by a program that sends no banner → the bridge says so and exits non-zero (it never runs without the guard)', dGone && d.code !== 0 && /another program|older than this release/i.test(d.out), JSON.stringify({ code: d.code, out: d.out.slice(-200) }));
+        // The six seconds cover the silent listener and all retries. Give a cold
+        // child process its own startup budget, then start the guard clock.
+        await until(() => contacted || d.code !== null, 8000);
+        const dGone = contacted && (d.code !== null || await d.exited(6000));
+        check('GRN-22: a guard port held by a program that sends no banner → the bridge says so and exits non-zero (it never runs without the guard)', dGone && Number.isInteger(d.code) && d.code !== 0 && /another program|older than this release/i.test(d.out), JSON.stringify({ contacted, code: d.code, out: d.out.slice(-200) }));
         foreign.close(); d.close();
         // a holder that is on its way out (it drops the first connection without a banner and frees the port): the bridge looks again and takes it
         const leaving = createServer((s) => { s.destroy(); setTimeout(() => leaving.close(), 150); });
@@ -2337,9 +2341,11 @@ async function main() {
           const watcherSb = await startMockWith({}); // only for the rig's watcher; the bridge itself is pointed at a port nothing listens on
           const dead = await freePort();
           const u = await rig({ sb: watcherSb, noWait: true, env: { SB_WS_URL: `ws://127.0.0.1:${dead}/`, GREENROOM_EXIT_ON_SB_CLOSE: '1', GREENROOM_SB_EXIT_GRACE_MS: '1000' } });
+          // Give the child time to reach the closed socket before measuring the grace period.
+          await until(() => /SB WS error/.test(u.out) || u.code !== null, 8000);
           await nap(1000 + 300 + 3000 + 1200); // the grace, a reconnect tick and a margin
           check('GRN-171: exit-on-close on and Streamer.bot never reachable: the bridge is still running after the grace time and a reconnect tick, and has not announced a shutdown',
-            u.code === null && !/will leave voice and exit/.test(u.out), JSON.stringify({ code: u.code, out: u.out.slice(-250) }));
+            (u.out.match(/SB WS error/g) || []).length >= 2 && u.code === null && !/will leave voice and exit/.test(u.out), JSON.stringify({ code: u.code, out: u.out.slice(-250) }));
           u.close();
         }
 
@@ -3902,17 +3908,21 @@ async function main() {
             const wssPort = await freePort();
             const wss = new WebSocketServer({ port: wssPort, host: '127.0.0.1' });
             const cmdFrame = (command, value) => JSON.stringify({ event: { source: 'General', type: 'Custom' }, data: JSON.stringify({ type: 'discord:voice:command', command, value }) });
+            let connections = 0;
             wss.on('connection', (ws) => {
+              connections++;
               ws.on('error', () => {});
               if (hello) ws.send(JSON.stringify(hello));
               setTimeout(() => { try { ws.send(cmdFrame('favorite-add', JSON.stringify({ name: 'INJECTED', serverId: '900', channelId: '910' }))); ws.send(cmdFrame('quit', '')); } catch { /* gone */ } }, 600);
             });
             const fake = { url: `ws://127.0.0.1:${wssPort}/`, child: { kill() { try { wss.close(); } catch { /* closing */ } } } };
             const g = await rig({ sb: fake, env: noMock, noWait: true });
+            // The watcher connects first. The second socket is the bridge under test.
+            await until(() => connections >= 2 || g.code !== null, 8000);
             await nap(2500);
             const cfgText = await readFile(g.env.DISCORD_BRIDGE_CONFIG, 'utf8').catch(() => '');
             check(`[8f] GRN-195: a peer the bridge refused (${label === 'mock' ? 'it says it is the mock' : 'it says nothing'}) cannot drive it: the favorite-add and quit it pushes are not obeyed (no INJECTED favorite, the bridge is still running)`,
-              !/INJECTED/.test(cfgText) && g.code === null && !/command: (favorite-add|quit)/.test(g.out), JSON.stringify({ cfg: cfgText.slice(0, 120), code: g.code, out: g.out.slice(-200) }));
+              connections >= 2 && !/INJECTED/.test(cfgText) && g.code === null && !/command: (favorite-add|quit)/.test(g.out), JSON.stringify({ cfg: cfgText.slice(0, 120), code: g.code, out: g.out.slice(-200) }));
           }
           // (B) a genuine-looking Hello (info.source "websocketServer", not "mock"): served
           {
@@ -3923,6 +3933,7 @@ async function main() {
           // Silence cannot prove identity, including in mock mode.
           for (const env of [noMock, { GREENROOM_TIMING: T }]) {
             const c = await rig({ sb: await startMockWith({ SB_HELLO: 'none' }), env, noWait: true });
+            await until(() => /Greenroom Discord bridge .* starting/.test(c.out) || c.code !== null, 8000);
             const timedOut = await until(() => /no Streamer\.bot Hello within/.test(c.out), 4000);
             check('[8f] GRN-06/195: no Hello means no subscription, including with mocks allowed',
               timedOut && c.got.length === 0, c.out.slice(-200));
@@ -3970,17 +3981,19 @@ async function main() {
           {
             const sbE = await startMockWith({ SB_PASSWORD: PW, SB_HELLO: 'real' });
             const wrong = await rig({ sb: sbE, sbPassword: PW, tokData: JSON.stringify({ botToken: '', enabled: false, sbPassword: 'wrong-pw-1' }), env: noMock, noWait: true });
+            // Measure silence after the handshake reaches its expected refusal.
+            await until(() => /refused the password/.test(wrong.out) || wrong.code !== null, 8000);
             await nap(2000);
             check('[8f] GRN-06/125: a wrong sbPassword is a visible failure ("refused the password") and no Subscribe: nothing is pushed', /refused the password/.test(wrong.out) && wrong.got.length === 0 && !wrong.out.includes('wrong-pw-1'), wrong.out.slice(-250));
             const none = await rig({ sb: sbE, sbPassword: PW, env: noMock, noWait: true });
-            await nap(2000);
-            await nap(5500); // (past a heartbeat: a bridge that kept pushing would log a refusal for it)
+            await until(() => /refused the Subscribe/.test(none.out) || none.code !== null, 8000);
+            await nap(7500); // (past a heartbeat: a bridge that kept pushing would log a refusal for it)
             check('[8f] GRN-06/125: Authentication on and no sbPassword: the bridge says so and the refused Subscribe is logged (a non-ok ack is no longer silent); it then stops sending (one refusal in the log, not one per push) and does not claim to be connected', /no sbPassword/.test(none.out) && /refused the Subscribe/.test(none.out) && (none.out.match(/Streamer\.bot refused/g) || []).length === 1 && !/Connected to Streamer\.bot/.test(none.out) && none.got.length === 0, none.out.slice(-400));
             // a password written as a number, a UTF-16 token file
             const sbI = await startMockWith({ SB_PASSWORD: PW, SB_HELLO: 'real' });
             const numPw = await rig({ sb: sbI, sbPassword: PW, tokData: '{ "botToken": "", "enabled": false, "sbPassword": 12345678 }', env: noMock, noWait: true });
-            await nap(2000);
-            check('[8f] GRN-06: an sbPassword written as a number is named ("is not text … write the password in quotes"), not reported as missing', /is not text/.test(numPw.out) && !/has no sbPassword/.test(numPw.out), numPw.out.slice(-300));
+            await until(() => /refused the Subscribe/.test(numPw.out) || numPw.code !== null, 8000);
+            check('[8f] GRN-06: an sbPassword written as a number is named ("is not text … write the password in quotes"), not reported as missing', /is not text/.test(numPw.out) && /refused the Subscribe/.test(numPw.out) && !/has no sbPassword/.test(numPw.out) && numPw.got.length === 0, numPw.out.slice(-300));
             const bk16 = await mkdtemp(resolve(tmpdir(), 'greenroom-bk17b-'));
             scratchDirs.push(bk16);
             const tok16 = resolve(bk16, 'tok16.json');
