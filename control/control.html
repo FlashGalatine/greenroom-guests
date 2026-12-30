@@ -191,7 +191,7 @@
   <span id="vdoStatus" class="pill" role="status">director: idle</span>
   <span style="margin-left:auto; display:flex; gap:6px">
     <button id="btnCfgExport" type="button" disabled title="Waiting for the config from Streamer.bot">Export config</button>
-    <button id="btnCfgImport" type="button" title="Load a backup JSON and push it to Streamer.bot (replaces the current config)">Import config</button>
+    <button id="btnCfgImport" type="button" title="Replace this profile’s config from its own backup. Use the CLI for transfers and older files.">Import config</button>
     <input type="file" id="cfgImportFile" accept="application/json,.json" hidden />
   </span>
 </header>
@@ -420,6 +420,7 @@
 <script src="directory-core.js"></script>
 <script src="role-slots.js"></script>
 <script src="role-session.js"></script>
+<script src="backup-format.js"></script>
 <script src="vdo-url.js"></script>
 <script src="sb-socket.js"></script>
 <script>
@@ -534,6 +535,8 @@
   // This page's stamping and echo tracking: every push is stamped, every incoming vdo.state is judged (own echo, older, newer).
   const revs = GRRev.create();
   const profile = sbProfile(P, WS_URL);
+  let backupInstance = '';
+  const readyForBackup = () => GRBackup.named(backupInstance) && profile.fresh && !schemaTooNew;
   let broadcast = null;
   let stoppedBeforeBind = false;
   function bindBroadcast(key) {
@@ -742,9 +745,10 @@
   function renderExportButton() {
     const b = $('btnCfgExport');
     // A config from a newer Greenroom would be written back stamped as this page's version.
-    b.disabled = !gotConfig || schemaTooNew;
+    b.disabled = !gotConfig || !readyForBackup();
     b.title = schemaTooNew ? 'This config comes from a newer Greenroom: reload this page before exporting'
-      : gotConfig ? EXPORT_TITLE : 'Waiting for the config from Streamer.bot';
+      : !gotConfig ? 'Waiting for the config from Streamer.bot'
+      : readyForBackup() ? EXPORT_TITLE : 'Wait for a named instance and its saved config.';
   }
   // The directory editor skips a redraw while one of its controls has focus, and the slots panel while a Discord ID is being typed,
   // so a director poll never takes away what the operator is typing. The FIRST adoption of the saved config must redraw them: a
@@ -876,7 +880,10 @@
         later(() => { if (!synced) { hydrated = true; if (!connFault) syncPhase = Math.max(syncPhase, 1); renderAll(); } }, HYDRATE_TIMEOUT_MS);
         later(() => { if (!synced && !connFault) { syncPhase = 2; renderSyncStatus(); } }, SYNC_NAME_CAUSES_MS);
       },
-      hello(m) { els.mockBanner.hidden = m.info?.source !== 'mock'; },
+      hello(m) {
+        els.mockBanner.hidden = m.info?.source !== 'mock';
+        backupInstance = m.info?.name || '';
+      },
       healthy() {
         backoff.reset();
         connFault = false;
@@ -930,6 +937,8 @@
       data: handle,
       stopped: broadcastStopped,
       closed(fault, slow) {
+        backupInstance = '';
+        renderExportButton();
         clearTimeout(syncTimer);
         suspendDirector(profile.pinned || !!fault);
         if (sendTimer) { clearTimeout(sendTimer); sendTimer = null; settingsUnsent = pendingSend.size > 0; }
@@ -3379,9 +3388,9 @@
     return `room ${p.room ? 'set' : 'unset'}, ${slots} bound slot${slots === 1 ? '' : 's'}, ${dir} directory entr${dir === 1 ? 'y' : 'ies'}`;
   }
   $('btnCfgExport').addEventListener('click', () => {
-    if (!gotConfig) return; // the button is disabled; belt and braces
-    const payload = GRRoleSession.snapshot(assemblePayload());
-    const envelope = { kind: 'greenroom-vdo-backup', savedAt: new Date().toISOString(), vdoninja: payload };
+    if (!gotConfig || !readyForBackup()) return;
+    const envelope = GRBackup.envelope(backupInstance, assemblePayload());
+    const payload = envelope.vdoninja;
     const json = JSON.stringify(envelope, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -3393,7 +3402,7 @@
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     // Always say what happened. A click that saves nothing visible is how backups go missing.
-    let msg = `Saved ${name} to your browser's download folder. It includes the room password: keep it private. Holds: ${summarizeCfg(payload)}.`;
+    let msg = `Saved ${name} for ${backupInstance} to your browser's download folder. It includes the room password: keep it private. Holds: ${summarizeCfg(payload)}.`;
     const box = $('cfgExportBox');
     if (window.obsstudio) {
       // An OBS dock: OBS 33 may save the file silently, OBS 32 and older may not save it at all.
@@ -3411,36 +3420,17 @@
     const file = e.target.files && e.target.files[0];
     e.target.value = ''; // let the same file be re-imported later
     if (!file) return;
+    const session = profile.session;
+    const current = () => profile.session === session && readyForBackup();
+    if (!current()) { alert('Wait for the named instance and its saved config before importing.'); return; }
     let parsed;
     try { parsed = JSON.parse(await file.text()); }
     catch { alert('That file is not valid JSON.'); return; }
-    // An envelope names its kind; refuse one that says it is something else.
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && 'kind' in parsed && parsed.kind !== 'greenroom-vdo-backup') {
-      alert('That is a different kind of backup file, not a Greenroom config backup.');
-      return;
-    }
-    // Accept a backup envelope (has .vdoninja) or a raw vdoninja payload.
-    const payload = parsed && typeof parsed.vdoninja === 'object' && parsed.vdoninja ? parsed.vdoninja : parsed;
-    if (!payload || typeof payload !== 'object' || Array.isArray(payload)
-        || (!Array.isArray(payload.slots) && !Array.isArray(payload.directory) && !('room' in payload))) {
-      alert('That does not look like a Greenroom config backup (no slots / directory / room).');
-      return;
-    }
-    // A backup written by a newer Greenroom may hold fields this page would mislabel on the way back out.
-    const fileSchema = Number(payload.schemaVersion);
-    if (Number.isFinite(fileSchema) && fileSchema > SCHEMA_VERSION) {
-      alert(`That file comes from a newer Greenroom than this page (schemaVersion ${fileSchema}). Reload this page after updating Greenroom, then import it. Nothing was imported.`);
-      return;
-    }
-    if ('room' in payload && typeof payload.room !== 'string') {
-      alert('The room in that file is not text, so it cannot be a Greenroom config. Nothing was imported.');
-      return;
-    }
-    // A Discord ID is 17-19 digits: JSON.parse rounds it when it is written as a number, so
-    // the digits are already wrong. Refuse rather than push a different person's ID.
-    const asNumber = (list) => Array.isArray(list) && list.some((x) => x && typeof x.discordUserId === 'number');
-    if (asNumber(payload.directory) || asNumber(payload.slots)) {
-      alert('That file stores a Discord user ID as a number, which has already lost digits. Edit the file so each ID is in quotes ("discordUserId": "123..."), or export it again, then import. Nothing was imported.');
+    if (!current()) { alert('The connection changed. Select the file again after sync.'); return; }
+    const { problem, payload, instance } = GRBackup.inspect(parsed);
+    if (problem) { alert(problem); return; }
+    if (instance !== backupInstance) {
+      alert('This backup belongs to another instance. Use the CLI migrate command for a deliberate transfer.');
       return;
     }
     // Count what will actually be kept, so the confirm does not promise entries the
@@ -3448,8 +3438,9 @@
     const dirKept = GRDir.sanitizeDirectory(payload.directory).length;
     const dirDropped = (Array.isArray(payload.directory) ? payload.directory.length : 0) - dirKept;
     operatorAction(() => {
+      if (!current()) { setCfgStatus('Connection changed. No import was sent.'); return; }
       const prev = { room: cfg.room, password: cfg.password };
-      adoptCfg(GRRoleSession.snapshot(payload));
+      adoptCfg(GRBackup.restoreState(payload));
       dirty.clear(); // an import replaces what was typed
       hydrated = true;
       gotConfig = true; syncedByMarker = false; // this page now holds a real config
@@ -3469,7 +3460,7 @@
       reportPush(pushSeq !== sentBefore || assembleAndPush(false, true));
       // The pass's note (whom it removed at the limit) goes after the sent or not-sent text, or the operator never sees it (C2).
       if (autoNote.note) setCfgStatus(els.cfgStatus.textContent ? els.cfgStatus.textContent + ' · ' + autoNote.note : autoNote.note);
-    }, `Import this config and push it to Streamer.bot?
+    }, `Import this config into ${instance}? The saved director will be ${payload.alwaysOnDirector === 'director-min' ? 'director-min' : 'the dock'}.
 
 This REPLACES the current room, slots, and guest directory (${dirKept} guest entr${dirKept === 1 ? 'y' : 'ies'} in the file${dirDropped > 0 ? `; ${dirDropped} dropped: no name, or no label and no Discord ID` : ''}).`);
   });

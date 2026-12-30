@@ -982,7 +982,10 @@ async function main() {
     await seeded.api.clear();
     const importObj = async (obj) => {
       dlgI.length = 0;
-      await pgI.setInputFiles('#cfgImportFile', { name: 'x.json', mimeType: 'application/json', buffer: Buffer.from(typeof obj === 'string' ? obj : JSON.stringify(obj)) });
+      const state = typeof obj === 'string' ? JSON.parse(obj) : obj;
+      const input = 'kind' in state ? state : { kind: 'greenroom-vdo-backup', formatVersion: 2,
+        instance: 'greenroom-mock', vdoninja: { slots: [], directory: [], ...state } };
+      await pgI.setInputFiles('#cfgImportFile', { name: 'x.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(input)) });
       await sleep(700);
       return dlgI.slice();
     };
@@ -2088,7 +2091,7 @@ async function main() {
         dialogsOk(r);
         await z.api.clear();
         await r.setInputFiles('#cfgImportFile', { name: 'room.json', mimeType: 'application/json',
-          buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', vdoninja: Object.assign({}, SEED_G, { room: 'importroom', slots: [slot(1, { label: 'ALPHA', streamID: 'old111' }), slot(2), slot(3), slot(4)] }) })) });
+          buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', formatVersion: 2, instance: 'greenroom-mock', vdoninja: Object.assign({}, SEED_G, { room: 'importroom', slots: [slot(1, { label: 'ALPHA', streamID: 'old111' }), slot(2), slot(3), slot(4)] }) })) });
         await sleep(1500);
         ps = await pushPayloads(z);
         check('R14j: importing a backup that names another room sends one push, with no stream ID carried over from the file', ps.length === 1 && ps[0].room === 'importroom' && allBlank(ps[0]), summ(ps));
@@ -2206,7 +2209,7 @@ async function main() {
         const badge2 = await badgeOn();
         await q.fill('#vdoRoom', 'typed-again');
         await q.focus('#vdoPassword');
-        await q.setInputFiles('#cfgImportFile', { name: 'imp.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', vdoninja: Object.assign({}, SEED_G, { room: 'imported' }) })) });
+        await q.setInputFiles('#cfgImportFile', { name: 'imp.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', formatVersion: 2, instance: 'greenroom-mock', vdoninja: Object.assign({}, SEED_G, { room: 'imported' }) })) });
         await sleep(1200);
         const roomAfterImport = await q.inputValue('#vdoRoom');
         check('R14t: when another page\'s push makes the field equal to the typed text the marker clears, and an Import overwrites typed text', badge1 && !badge2 && roomAfterImport === 'imported', JSON.stringify({ badge1, badge2, roomAfterImport }));
@@ -2293,7 +2296,7 @@ async function main() {
         const z = await seededMock(SEED_OFF2);
         const r = await openControl(z, QUIET, SEED_OFF2);
         dialogsOk(r);
-        const importObj = (obj) => r.setInputFiles('#cfgImportFile', { name: 'i.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', vdoninja: obj })) });
+        const importObj = (obj) => r.setInputFiles('#cfgImportFile', { name: 'i.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', formatVersion: 2, instance: 'greenroom-mock', vdoninja: obj })) });
         await z.api.clear();
         await importObj(Object.assign({}, SEED_G, { enabled: false }));
         await sleep(1500);
@@ -2310,7 +2313,7 @@ async function main() {
         const s = await openControl(w, QUIET, SEED_G);
         dialogsOk(s);
         await w.api.clear();
-        await s.setInputFiles('#cfgImportFile', { name: 'o.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', vdoninja: Object.assign({}, SEED_G, { enabled: false }) })) });
+        await s.setInputFiles('#cfgImportFile', { name: 'o.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', formatVersion: 2, instance: 'greenroom-mock', vdoninja: Object.assign({}, SEED_G, { enabled: false }) })) });
         await sleep(1500);
         ps = await pushPayloads(w);
         check('R14i5: importing a backup that switches a RUNNING director off sends one push (the director teardown is the import\'s push)', ps.length === 1 && ps[0].enabled === false && allBlank(ps[0]), summ(ps));
@@ -2747,7 +2750,7 @@ async function main() {
         p.on('dialog', (d) => d.accept());
         await sleep(3500); // a poll adds ALPHA and BRAVO
         await x.api.clear();
-        await p.setInputFiles('#cfgImportFile', { name: 'empty.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', vdoninja: Object.assign({}, seed, { directory: [] }) })) });
+        await p.setInputFiles('#cfgImportFile', { name: 'empty.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', formatVersion: 2, instance: 'greenroom-mock', vdoninja: Object.assign({}, seed, { directory: [] }) })) });
         await sleep(4500); // the import, then the next poll
         const ps = await pushPayloads(x);
         check('R15l: after an Import whose book lacks the live guests, the next poll adds them again', ps.some((q) => q.directory.some((e) => e.vdoLabel === 'ALPHA')), JSON.stringify(ps.map((q) => q.directory.length)));
@@ -2807,7 +2810,7 @@ async function main() {
           const p = await openDockM(x, LIVE);
           await x.api.clear();
           const book = ['XRAY', 'YANKEE', 'ZULU'].map((l) => ({ vdoLabel: l, discordUserId: '', displayName: l, socials: [], auto: true })); // guests who are not in the room
-          await p.setInputFiles('#cfgImportFile', { name: 'm.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', vdoninja: Object.assign({}, SEED_M, { directory: book }) })) });
+          await p.setInputFiles('#cfgImportFile', { name: 'm.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', formatVersion: 2, instance: 'greenroom-mock', vdoninja: Object.assign({}, SEED_M, { directory: book }) })) });
           const sent = await pushedOnce(x);
           const back = await untilM(async () => (await autoLabels(x)) === 'ALPHA,BRAVO,XRAY,YANKEE,ZULU', 9000);
           check('R15m2: with director-min designated and running, an Import whose book lacks the live guests (and holds more auto entries than the saved one) leaves them in the SAVED state beside the imported entries',
@@ -3694,7 +3697,7 @@ async function main() {
         // not replace that note (C2/C7: reportPush overwrote it in the same task, so the operator never saw it).
         await x.api.clear();
         await p.setInputFiles('#cfgImportFile', { name: 'idle50.json', mimeType: 'application/json',
-          buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', vdoninja: Object.assign({}, seed, { directory: idle }) })) }); // 50 idle placeholders; the live Newcomer is not in the file
+          buffer: Buffer.from(JSON.stringify({ kind: 'greenroom-vdo-backup', formatVersion: 2, instance: 'greenroom-mock', vdoninja: Object.assign({}, seed, { directory: idle }) })) }); // 50 idle placeholders; the live Newcomer is not in the file
         let imp = null;
         for (let t = 0; t < 6000; t += 250) { const ps = await pushPayloads(x); if (ps.length) { imp = ps[0].directory; break; } await sleep(250); }
         await sleep(300);

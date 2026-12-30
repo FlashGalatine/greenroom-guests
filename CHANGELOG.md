@@ -11,6 +11,19 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
 
 ## [Unreleased]
 
+- Backups now carry the exact Streamer.bot instance name. Ordinary restores
+  and dock imports require the same owner. Use [`migrate` or `import-legacy`](README.md#transfer-or-import-an-older-file)
+  for deliberate transfers and older files. Both require a verified copy
+  of the destination. `--force` only overwrites a local save file. Without
+  it, saves protect files created while Streamer.bot is responding.
+- Restore and transfers reject malformed camera, role and directory fields
+  before writing. A guarded restore publishes the replacement only after
+  verifying storage. If the live notification fails, run VDO Sync once.
+- A CLI restore now checks for intervening edits and verifies the saved
+  value inside Streamer.bot. An unconfirmed write exits 2. Keep the recovery
+  file and inspect the destination before retrying. [Update readers and recompile the VDO actions](docs/STREAMERBOT-SETUP.md#verified-recovery)
+  before using this restore path.
+
 - Guest cameras, nameplates and the Discord roster now check the configured
   `instance` on reconnect. Update existing browser source URLs using the
   [profile setup](docs/STREAMERBOT-SETUP.md#using-the-same-address-for-more-than-one-bot).

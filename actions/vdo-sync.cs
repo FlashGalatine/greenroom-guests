@@ -17,6 +17,8 @@
 // WHICH store, so each read MUST mirror its writer:
 //   vdo.state     — persisted     (true)  — written by "VDO Push"
 //   discord.state — non-persisted (false) — written by "Discord Voice Push"
+// For a backupReadId, reply with a correlated vdo:backup:read instead of
+// the usual replay. Keep this action paired with VDO Push and backup.mjs.
 // Each blob is replayed as an escaped STRING field (vdoninjaJson / discordVoiceJson),
 // exactly as the push actions broadcast it, so Streamer.bot's own JSON parse never
 // sees or re-formats the text inside it. The two replays are independent (each has its
@@ -38,6 +40,9 @@ public class CPHInline
 {
     public bool Execute()
     {
+        string readId;
+        if (CPH.TryGetArg("backupReadId", out readId)) return BackupRead(readId);
+
         bool ok = true;
         int sent = 0;
 
@@ -118,6 +123,43 @@ public class CPHInline
         catch (Exception)
         {
         }
+    }
+
+    // A backup reads only the persisted store. Do not trigger adoption by a
+    // director, clear a page, or refresh voice presence as a side effect.
+    bool BackupRead(string id)
+    {
+        if (!RequestId(id)) return false;
+        try
+        {
+            string state = CPH.GetGlobalVar<string>("vdo.state", true);
+            string result = string.IsNullOrEmpty(state) ? "empty" : ObjectError(state) == null ? "state" : "invalid";
+            string field = result == "state" ? ",\"vdoninjaJson\":" + JsonStr(state) : "";
+            CPH.WebsocketBroadcastJson("{\"type\":\"vdo:backup:read\",\"backupReadId\":" + JsonStr(id)
+                + ",\"result\":" + JsonStr(result) + ",\"stateHash\":" + JsonStr(StateHash(state)) + field + "}");
+            return true;
+        }
+        catch (Exception)
+        {
+            CPH.LogWarn("[VDO Sync] Could not read or send the requested backup.");
+            return false;
+        }
+    }
+
+    // Backup request IDs correlate queue results. They are not credentials.
+    // Each standalone action must compute the digest over the original text.
+    static bool RequestId(string id)
+    {
+        if (id == null || id.Length != 32) return false;
+        foreach (char c in id)
+            if (!(c >= 'a' && c <= 'f') && !(c >= '0' && c <= '9')) return false;
+        return true;
+    }
+
+    static string StateHash(string state)
+    {
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+            return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(state ?? "")));
     }
 
     // ── Strict JSON check (RFC 8259), mscorlib only ─────────────────────────────────────────

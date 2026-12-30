@@ -15,6 +15,7 @@
 //                                  (the out-of-range values that make Newtonsoft throw); run through every path
 // Never touches a Streamer.bot: the stub is the whole host.
 
+import { createHash } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -194,6 +195,51 @@ async function main() {
           r.result === true && !r.trace.some((t) => /newtonsoft-throws/.test(t)) && r.json[0] && r.json[0].vdoninjaJson === payload && r.vars['vdo.state'] === payload);
       }
     }
+
+    // Recovery uses a correlated read and an in-queue check after persistence.
+    const digest = (s) => createHash('sha256').update(s).digest('base64');
+    const tag = '0123456789abcdef'.repeat(2);
+    const stored = JSON.stringify({ ...VDO, room: 'prior' });
+    const before = [[true, 'vdo.state', stored]];
+    const readArgs = { backupReadId: tag };
+    const restoreArgs = { restoreId: tag, expectedHash: digest(stored), restorePayload: VDO_TXT };
+    const result = (r) => r.json.find((j) => j?.type === 'vdo:backup:result' && j.restoreId === tag);
+    for (const [name, state, outcome] of [['original', stored, 'state'], ['empty', '', 'empty'], ['invalid', '{bad', 'invalid']]) {
+      const vars = [[true, 'vdo.state', state], [false, 'discord.state', DISC_TXT]];
+      const read = await run('vdo-sync', { args: readArgs, vars, newtonsoft: hasNewtonsoft });
+      const msg = read.json[0];
+      check('GRN-244: backup read identifies the ' + name + ' store without replaying either live feed',
+        read.frames.length === 1 && msg?.type === 'vdo:backup:read' && msg.backupReadId === tag &&
+        msg.stateHash === digest(state) && msg.result === outcome && msg.vdoninjaJson === (outcome === 'state' ? state : undefined));
+    }
+    const applied = await run('vdo-push', { args: restoreArgs, vars: before, newtonsoft: hasNewtonsoft });
+    check('GRN-244: broadcast and confirmation follow the write and exact persisted read-back',
+      applied.result && applied.json.length === 2 && applied.json[0]?.vdoninjaJson === VDO_TXT &&
+      result(applied)?.result === 'stored' && result(applied).stateHash === digest(VDO_TXT) &&
+      applied.vars['vdo.state'] === VDO_TXT && applied.trace.join(',') === 'Get:vdo.state,Set:vdo.state,Get:vdo.state,Broadcast,Broadcast',
+      applied.trace.join(','));
+    for (const [label, failure] of [['a write error', 'store'], ['an ignored write', 'ignore-store']]) {
+      const failed = await run('vdo-push', { args: restoreArgs, vars: before, throwOn: failure });
+      check('GRN-244: ' + label + ' cannot notify a director, confirm a restore or replace the previous store',
+        failed.result === false && failed.vars['vdo.state'] === stored && result(failed)?.result === 'failed' &&
+        failed.json.length === 1 && !failed.json.some((msg) => msg?.type === 'vdoninja:update'));
+    }
+    const silent = await run('vdo-push', { args: restoreArgs, vars: before, throwOn: 'first' });
+    check('GRN-244: a notification failure after saving preserves the verified receipt and the new state',
+      silent.result && silent.vars['vdo.state'] === VDO_TXT && silent.json.length === 1 &&
+      result(silent)?.result === 'stored' && result(silent).stateHash === digest(VDO_TXT) && result(silent).notified === false &&
+      silent.trace.filter((entry) => entry === 'Set:vdo.state').length === 1);
+    const changed = await run('vdo-push', { args: restoreArgs, vars: [[true, 'vdo.state', DISC_TXT]] });
+    check('GRN-245: a newer destination stops the restore before a broadcast or overwrite',
+      changed.result === false && result(changed)?.result === 'changed' && changed.frames.length === 1 &&
+      changed.vars['vdo.state'] === DISC_TXT);
+    const mixed = await run('vdo-push', { args: { ...restoreArgs, payload: VDO_TXT }, vars: before });
+    const partial = await run('vdo-push', { args: { restoreId: 'bad', restorePayload: VDO_TXT }, vars: before });
+    check('GRN-245: reject mixed ordinary and restore arguments and partial restore requests',
+      [mixed, partial].every((x) => !x.result && x.vars['vdo.state'] === stored && !x.json.some((m) => m?.type === 'vdoninja:update')));
+    const lost = await run('vdo-push', { args: restoreArgs, vars: before, throwOn: 'type:vdo:backup:result' });
+    check('GRN-244: losing a receipt cannot undo or repeat a completed write',
+      lost.vars['vdo.state'] === VDO_TXT && !result(lost) && lost.trace.filter((t) => t === 'Set:vdo.state').length === 1 && !lost.threw);
 
     // ── 3. Discord Voice Push ───────────────────────────────────────────────────
     console.log('\n[3] Discord Voice Push');
