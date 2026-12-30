@@ -337,6 +337,22 @@ Stage immutable, separate bundles and a manifest per profile. Match maps, launch
 
 - [ ] Compare served assets and compiled action fingerprints with each manifest, reload every reader and rehearse a return to the previous complete set with the original profile data.
 
+**Sprint 29 candidate.** The [release procedure](RELEASE.md) and
+[staging tool](../tools/release.mjs) keep each profile in its own directory.
+The [dock check](../control/role-readers.js) verifies the served files before
+copying a role link. The [browser fixture](../tools/verify-release-render.mjs)
+covers three commentators, winner 1, a numbered camera, a mixed map and recovery.
+The [package checks](../tools/verify-release.mjs) cover coordinated version
+changes, stale locks, a misplaced voice action and unexpected files under the
+HTTP maps. A disposable repository exercised both candidate and release modes.
+The [theme notes](THEMING.md#preserving-a-theme-during-upgrades) address C77.
+
+Both acceptance items remain open. Review and merge the stack before taking
+the actual main commit count. Test the published archive and compare both
+installed profiles with their manifests on a spare, then off air with approval.
+Candidate rehearsals cannot establish a live bot’s compiled code, OBS cache
+contents or the recoverability of a production backup.
+
 ### Sprint 30 · Verify each profile off air
 
 Deployment needs operator approval. Rehearse on a spare first. Test the two bots in turn, using separate state and backups. Keep the existing director, voice and audio choices until approved changes are recorded.

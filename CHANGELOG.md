@@ -11,6 +11,14 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
 
 ## [Unreleased]
 
+- The dock checks the served camera and standalone nameplate with their
+  shared reader, Streamer.bot client and VDO URL helper before copying a
+  role URL. The tagged v1.0.114 viewer could show numbered
+  slot 1 for every role. Refresh the entire set before using role addresses.
+- The [release guide](docs/RELEASE.md) covers commit-count versioning, staging
+  per profile, checks on the archive, mapped files, launcher, dependencies
+  and action sources, and recovery of the previous installation.
+
 - Verification keeps screenshots and scratch files outside the checkout,
   checks failed backup replacement and reports errors and skips separately.
   A complete C# run requires the installed `Newtonsoft.Json.dll`.
@@ -99,7 +107,8 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
   newer Greenroom version to avoid losing settings it cannot read.
 - Refresh the dock, director-min and overlays together before editing. The
   updated pages read older configurations and write schema 3. Existing
-  numbered URLs still work. No Streamer.bot actions need to be re-pasted.
+  numbered URLs still work. This release also changes the actions. Follow
+  the [upgrade order](README.md#updating) and compile each installed action.
 
 ## [1.0.114] — 2026-11-19
 

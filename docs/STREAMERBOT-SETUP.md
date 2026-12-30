@@ -4,7 +4,7 @@ Verified pattern: Streamer.bot **1.0.4** on Windows ("Tested versions" in §6 sa
 Setup, in order: two Streamer.bot servers and two HTTP path maps (§1); four pasted actions, plus an
 optional fifth that needs one References-tab assembly, three of them on their own blocking queue (§2); the OBS sources (§3); then the
 **first run** of the control page (§4): room and password, Save, director on, invite, bind the slots.
-Only if you use Discord slots or the roster: one `npm install` and a bot token file (§5). Updating an
+Only if you use Discord slots or the roster: one `npm ci` and a bot token file (§5). Updating an
 existing install is in the README ("Updating").
 
 ## 1. Streamer.bot servers
@@ -109,29 +109,36 @@ and displays reject older stamped VDO state. Legacy messages and voice
 updates can still arrive without revision stamps. Keep the blocking queue
 even with the [display checks](PROTOCOL.md#display-sessions).
 
-**Updating the three state actions: do it in this order.** The current `VDO Push`,
-`VDO Sync` and `Discord Voice Push` broadcast the state as an escaped string field
+### Updating the three state actions
+
+For a coordinated upgrade use the [release checklist](RELEASE.md). Keep
+the previous installation for rollback. The following order also applies
+to manual upgrades of older installations.
+
+The current `VDO Push`, `VDO Sync` and `Discord Voice Push` broadcast the state as an escaped string field
 (`vdoninjaJson`, `discordVoiceJson`) instead of a nested object, so a guest or Discord
 name that looks like a timestamp can no longer be rewritten, or stop the broadcast,
 inside Streamer.bot. The pages read both shapes (the control pages since 1.0.24, the
 overlays since 1.0.29), which is why the order matters:
 
 1. Run `npm run backup` while the **old actions are still in place** (it reads both
-   shapes; the backup CLI needs Node 22.12+ and a one-time `npm install --omit=dev` in the Greenroom folder). Two caveats: if a guest label or name looks like a date or time, the old
+   shapes; the backup CLI needs Node 22.12+ and a one-time `npm ci --omit=dev` in the Greenroom folder). Two caveats: if a guest label or name looks like a date or time, the old
    actions hand the backup a re-formatted copy (the tool says so when it happens), and if
    such a name makes the old `VDO Sync` fail, the backup stops with that error. Neither
    changes your saved config. Preserve a separate copy of the old data if
    Sync fails. Take a fresh backup again after steps 2 and 3.
-2. Update the **whole Greenroom folder** (or, at least, `control/`, `overlay/` and
-   `backup.mjs`: an older `backup.mjs` cannot read the new frames and would say there is
-   nothing to back up), then restart OBS or refresh **every** Greenroom browser source
+2. Stage the **whole Greenroom folder** separately. Use the matching
+   `backup.mjs` because older versions can miss new frames. Update both
+   path maps, then restart OBS or refresh **every** Greenroom browser source
    (guest slots, nameplates and the roster) and reload the dock, `director-min` and any
    control page you keep open in a browser tab, so every page loads code that
    understands the new frames.
 3. **Only then** re-paste `VDO Push`, `VDO Sync` and `Discord Voice Push` into
    Streamer.bot and click **Compile** on each. Follow the
    [recovery checks](#verified-recovery) before restoring. These action
-   changes do not require a bridge restart.
+   changes alone do not require a bridge restart. When switching bundles,
+   stop the old process and verify the launcher's `BUNDLE` path and local
+   profile before permitting any new start.
 
 If the actions are re-pasted before the pages are updated, any overlay source (a guest
 slot, a nameplate, the roster) still on code older than 1.0.29 shows nothing when the new
@@ -196,11 +203,11 @@ and check the live cameras. See [the backup protocol](PROTOCOL.md#backup-reads-a
 for what the receipt proves.
 
 **Discord Bridge Start extras** (skip for webcam-only setups):
-1. Edit the `BUNDLE` const (it reads `C:\path\to\greenroom-guests\sidecar` until you do, and the
-   action then logs "BUNDLE is still the placeholder" and starts nothing) to your
-   `…\greenroom-guests\sidecar` path. **Change only that line.** `BUNDLE_PLACEHOLDER`, two lines below it,
-   must keep its original text: the action treats a `BUNDLE` equal to it as not set, so a find-and-replace that puts
-   your path on both lines gives "BUNDLE is still the placeholder" although the path is right. The action checks that the folder exists, holds
+1. [Staged paste files](RELEASE.md#stage-each-profile-separately) already
+   contain the final path. For a manual installation set only the `BUNDLE`
+   constant to the absolute path of this installation’s `sidecar` directory.
+   Leave `BUNDLE_PLACEHOLDER` unchanged. If both values match, the action
+   logs “BUNDLE is still the placeholder” and exits. It checks that the folder exists, holds
    `discord-bridge.mjs`, `bridge-profile.json` and `node_modules`, and logs which one is wrong; it finds
    Node as Windows finds it (Streamer.bot's own PATH first); only if `node` is not found
    there does it look for `node.exe` in the Node.js registry key, `%ProgramFiles%\nodejs`
@@ -449,6 +456,12 @@ never make way, and neither does a row that holds socials. A row from before
 can make way: rename it to keep it.
 
 ### Automatic role slots
+
+**Check the reader before adding a role URL.** The v1.0.114 tag maps every
+role to numbered slot 1. Follow the [compatibility check](RELEASE.md#choose-a-compatible-reader)
+even if a development copy reports the same version. Copy camera and Copy
+nameplate check the served files on each attempt. A warning means the link
+was not copied. Verify both HTTP maps and reload even hidden sources.
 
 Use **Automatic role slots** to build a scene once and let Greenroom fill its
 cameras as people arrive. You can keep using the four numbered slots alongside them.
