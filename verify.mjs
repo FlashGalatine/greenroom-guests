@@ -3597,19 +3597,28 @@ async function main() {
           }
           {
             // GRN-68: a config that cannot be written: the change is used, the sticky warning says it is not kept, and the next write that works clears it
-            const t = await rig({ cfgText: cfg1, env: STRICT });
+            const t = await rig({ cfgText: cfg1, env: { ...STRICT, GREENROOM_TIMING: JSON.stringify({ writeDelayMs: 400 }) } });
             await rm(t.env.DISCORD_BRIDGE_CONFIG, { force: true });
             await mkdir(t.env.DISCORD_BRIDGE_CONFIG);
             t.cmd('favorite-add', JSON.stringify({ name: 'Second', serverId: S1, channelId: '323456789012345678' }));
             t.cmd('set-current', JSON.stringify({ serverId: S1, channelId: C1 }));
-            const failed = await t.waitFor((p) => /could not save discord-voice-config\.json/i.test(warn(p)), 6000);
-            await nap(300);
-            check('GRN-68: when the config cannot be written the changes are used all the same (the favorite is listed, the channel is current) and the sticky rpc.configWarning says they are not kept after a restart', !!failed && t.last.favorites.some((f) => f.name === 'Second') && !!t.last.current && t.last.current.channelId === C1, JSON.stringify({ warn: warn(t.last), cur: t.last.current }));
+            // Both changes queue a write. Keep the path blocked until the second one has failed.
+            // Otherwise it can succeed with just two favorites and clear the warning while the
+            // third is still being written. A cleared warning alone would then be the wrong receipt.
+            const bothFailed = await until(() => t.out.includes('command favorite-add failed:') &&
+              t.out.includes('config not saved:'), 8000);
+            const failed = await t.waitFor((p) => /could not save discord-voice-config\.json/i.test(warn(p)) &&
+              p.favorites.some((f) => f.name === 'Second') && p.current?.channelId === C1, 6000);
+            check('GRN-68: both failed saves leave the second favorite and selected channel in use with a sticky warning',
+              bothFailed && !!failed && !!warn(t.last), JSON.stringify({ bothFailed, warn: warn(t.last), cur: t.last.current }));
             await rm(t.env.DISCORD_BRIDGE_CONFIG, { recursive: true, force: true });
             t.cmd('favorite-add', JSON.stringify({ name: 'Third', serverId: S1, channelId: '423456789012345678' }));
             const healed = await t.waitFor((p) => p.favorites.some((f) => f.name === 'Third') && !warn(p), 6000);
             let saved = { favorites: [], current: null }; try { saved = JSON.parse(await fileText(t)); } catch { /* reported by the check */ }
-            check('GRN-19/68: …and the next write that works saves everything and clears that warning', !!healed && saved.favorites.length === 3 && !!saved.current && saved.current.channelId === C1, JSON.stringify({ n: saved.favorites.length, cur: saved.current }));
+            check('GRN-19/68: the next successful write saves all three favorites in order and clears the warning',
+              !!healed && saved.favorites.map((f) => f.name).join('|') === 'Main|Second|Third' &&
+              saved.current?.serverId === S1 && saved.current?.channelId === C1,
+              JSON.stringify({ n: saved.favorites.length, cur: saved.current }));
             t.close();
           }
 
