@@ -38,6 +38,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import { chromium } from 'playwright-core';
+import { verifyProfileRender } from './tools/verify-profile-render.mjs';
 import { verifyRoleRender } from './tools/verify-role-render.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -185,7 +186,7 @@ async function main() {
     // RENDER_ONLY=conn runs just the connection scenarios (R10+), skipping R1-R9.
     const ONLY = process.env.RENDER_ONLY || '';
     // RENDER_ONLY=labels runs just the guest-label scenarios (R11, R12); RENDER_ONLY=roster just R13; RENDER_ONLY=gestures just R14; RENDER_ONLY=directory just R15; RENDER_ONLY=urls just R16; RENDER_ONLY=invite just R17; RENDER_ONLY=identity just R18; RENDER_ONLY=revision just R19.
-    const suites = ['conn', 'labels', 'roster', 'gestures', 'directory', 'urls', 'invite', 'identity', 'revision', 'liveness', 'discordctl', 'sbauth', 'schedule', 'roles'];
+    const suites = ['conn', 'labels', 'roster', 'gestures', 'directory', 'urls', 'invite', 'identity', 'revision', 'liveness', 'discordctl', 'sbauth', 'schedule', 'roles', 'profiles'];
     if (ONLY && !suites.includes(ONLY)) throw new Error(`RENDER_ONLY=${ONLY}: choose ${suites.join(', ')} (or leave it unset)`);
     // Free, OS-assigned ports: never a fixed one that another tool on the PC may hold.
     const freePort = () => new Promise((res, rej) => {
@@ -649,7 +650,7 @@ async function main() {
     await sleep(1500); // t ≈ 2 s: past the hydrate timer, still no Sync reply
     slow.prod.doAction('Discord Voice Push', { payload: ROSTER_STATE() }); // a voice feed before the Sync
     const dlgAfterSave = dlgA.length;
-    await pgA.check('.vdo-slot-row[data-slot="2"] input.vdo-mirror-cb'); // a slot edit before the saved config arrives
+    await pgA.click('.vdo-slot-row[data-slot="2"] input.vdo-mirror-cb'); // a slot edit before the saved config arrives
     await sleep(1100); // t ≈ 3.1 s
     const actA = await slow.api.actions();
     const stA = await slow.api.state();
@@ -659,6 +660,7 @@ async function main() {
     check('R7a: Save inside the 1.2 s window asks once, and declined pushes nothing',
       dlgAfterSave === 1 && MSG_REPLACE.test(dlgA[0] || '') && pushesOf(actA).length === 0, JSON.stringify(dlgA));
     check('R7a: a slot edit before the Sync reply asks too, and declined leaves vdo.state unchanged',
+      !await pgA.isChecked('.vdo-slot-row[data-slot="2"] input.vdo-mirror-cb') &&
       dlgA.length === 2 && MSG_REPLACE.test(dlgA[1] || '') && pushesOf(actA).length === 0 && !!stA.vdo && stA.vdo.room === 'seededroom', JSON.stringify(dlgA));
     check('R7a: VDO Sync is re-fired with backoff while unanswered (2+ requests by 3 s)',
       actA.filter((a) => a.name === 'VDO Sync').length >= 2, `${actA.filter((a) => a.name === 'VDO Sync').length} Sync request(s)`);
@@ -5242,9 +5244,12 @@ async function main() {
         await sleep(900);
         const shown = await p.evaluate(() => { const e = document.getElementById('syncStatus'); return e && !e.hidden ? e.textContent : ''; });
         await x.api.clear();
-        await setMirror1(p, true); await sleep(1300).catch(() => {});
+        // The dock now restores a rejected checkbox. setChecked would
+        // retry the rejected action instead of verifying that it stayed off.
+        await p.click(MIRROR1); await sleep(1300);
+        const unchanged = await mirror1(p) === false;
         const ps = await payloads(x);
-        check('R19m: a saved state with schemaVersion 2 is read without complaint; one with schemaVersion 4 shows "reload this page" and this page pushes nothing', hidden1 && /newer Greenroom/.test(shown) && ps.length === 0, JSON.stringify({ hidden1, shown, pushes: ps.length }));
+        check('R19m: a saved state with schemaVersion 2 is read without complaint; one with schemaVersion 4 shows "reload this page" and this page pushes nothing', hidden1 && /newer Greenroom/.test(shown) && unchanged && ps.length === 0, JSON.stringify({ hidden1, shown, unchanged, pushes: ps.length }));
         await p.close();
       }
       // (n) director-min stamps its pushes too.
@@ -5532,6 +5537,9 @@ async function main() {
       }
     }
 
+    if (!ONLY || ONLY === 'profiles') {
+      await verifyProfileRender({ browser, base: BASE, newPage, check, sleep });
+    }
     if (!ONLY || ONLY === 'roles') {
       await verifyRoleRender({ browser, startExtra, newPage, slot, check, sleep });
     }

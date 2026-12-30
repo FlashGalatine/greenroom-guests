@@ -47,16 +47,28 @@
 
     function makeTicker(fn, ms) {
       if (o.makeTicker) return o.makeTicker(fn, ms);
-      try {
-        const src = `setInterval(function(){ postMessage(1); }, ${ms});`;
-        const blobUrl = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
-        const w = new Worker(blobUrl);
-        w.onmessage = () => fn();
-        return { stop() { try { w.terminate(); } catch (_) {} try { URL.revokeObjectURL(blobUrl); } catch (_) {} } };
-      } catch (_) {
-        const id = setInterval(fn, ms);
-        return { stop() { clearInterval(id); } };
+      let worker, objectUrl, timer, stopped = false;
+      function release() {
+        if (worker) {
+          worker.onmessage = worker.onerror = null;
+          worker.terminate();
+          worker = null;
+        }
+        if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = ''; }
       }
+      function fallback(e) {
+        e?.preventDefault();
+        release();
+        if (!stopped && !timer) timer = setInterval(() => { if (!stopped) fn(); }, ms);
+      }
+      try {
+        const src = 'setInterval(function(){ postMessage(1); }, ' + ms + ');';
+        objectUrl = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
+        worker = new Worker(objectUrl);
+        worker.onmessage = () => { if (!stopped && worker) fn(); };
+        worker.onerror = fallback;
+      } catch { fallback(); }
+      return { stop() { stopped = true; release(); clearInterval(timer); } };
     }
 
     function post() {
@@ -112,9 +124,9 @@
       loaded = !hasLoadEvents;
       hinted = false;
       if (manual) { if (hooks.connecting) hooks.connecting(); } else if (hooks.retrying) hooks.retrying(retryN);
-      const target = url;
+      const target = url, generation = gen;
       o.iframe.src = 'about:blank';
-      timeout(() => { if (url === target) o.iframe.src = target; }, 50);
+      timeout(() => { if (url === target && gen === generation) o.iframe.src = target; }, 50);
     }
 
     function onMessage(e) {
@@ -145,7 +157,8 @@
       o.iframe.src = u;
       if (hooks.connecting) hooks.connecting();
       ticker = makeTicker(tick, pollMs);
-      timeout(tick, o.firstProbeMs || 1500); // the first probe, once the iframe has had time to connect
+      const generation = gen;
+      timeout(() => { if (gen === generation) tick(); }, o.firstProbeMs || 1500); // the first probe, once the iframe has had time to connect
     }
     function stop(keepFrame) {
       if (ticker) { ticker.stop(); ticker = null; }

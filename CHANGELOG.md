@@ -11,6 +11,20 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
 
 ## [Unreleased]
 
+- The dock and always-on director now check `?instance=` on each
+  connection and wait for fresh state before resuming automatic updates.
+  Use the [profile setup](docs/STREAMERBOT-SETUP.md#using-the-same-address-for-more-than-one-bot)
+  when different bots share an address. The single-bot URL still works.
+- The dock keeps directory drafts with their profile. A keyboard edit
+  follows its guest across row reordering. When a match is ambiguous, the
+  dock holds the text for manual review. Older drafts can be viewed and
+  copied without importing them into the active room.
+- After reconnect the director can recover a lost camera update. If the
+  saved room changed or was cleared, the dock keeps pending settings for
+  review instead of automatically writing the old room back.
+- The control pages retry refused subscriptions. A failed director worker
+  falls back to a timer. The dock reports pending settings separately
+  while it waits for the voice bridge.
 - The backup tool and optional voice bridge now require `ws` 8.23.4 or
   later in the 8.x series. Both lockfiles select 8.23.4. Stop the bridge
   and run `npm ci --omit=dev` once in the project root and once in
