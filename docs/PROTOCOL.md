@@ -201,15 +201,17 @@ NOT replay after an SB restart; the sidecar re-pushes on reconnect.
   two pushes sent in the same moment the later one Streamer.bot runs wins in the
   store even if its rev is lower, so an edit made just as a guest joins or a
   voice user appears may need redoing.
-- **Edits during an outage.** After initial sync, the dock holds an unsent
-  edit in memory until a valid replay from the same profile. It retries the
-  edit with a fresh revision. It also retries an unconfirmed send if the
-  replay predates that push. A newer schema blocks the retry. An explicit
-  empty leaves pending work for manual review. Keep the dock open. Typing
-  before first sync can be replaced by the arriving config.
-  `director-min.html` takes the replay as its baseline and checks the
-  roster again. After five seconds without an echo the dock warns that
-  the push is unconfirmed. A broadcast alone does not prove persistence.
+- **Edits during an outage.** On a verified reconnect, a replay older
+  than the last confirmed revision and writer cannot restart the director.
+  A replay at that baseline can settle unconfirmed sends from the closed
+  connection. The director checks a fresh roster before correcting IDs.
+  The dock retries the pending edit only against the original snapshot
+  or its own write. A different save, restore, newer schema or explicit
+  empty keeps pending settings in **Review pending room config**. Keep the
+  dock open and reapply only the intended changes. Drafts remain local.
+  Typing before first sync can be replaced by the arriving config.
+  After five seconds without an echo the dock warns that a push is
+  unconfirmed. A broadcast alone does not prove persistence.
 - **`alwaysOnDirector` (optional, `"director-min"` or absent).** The dock's
   "director-min.html is my always-on director" box. Ticked, director-min is the
   **designated director**: the dock sends only the operator's own edits (no

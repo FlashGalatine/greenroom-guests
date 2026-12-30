@@ -121,8 +121,20 @@
       refused(rev) { inflight = inflight.filter((e) => e.rev !== rev); },
       // The oldest push still waiting to come back, in ms (0 when none).
       oldestPendingMs() { return inflight.length ? now() - Math.min(...inflight.map((e) => e.at)) : 0; },
-      // The rev of the oldest push still waiting to come back (0 when none).
+      // The oldest push still waiting to come back (0 when none).
       oldestInflightRev() { return inflight.length ? Math.min(...inflight.map((e) => e.rev)) : 0; },
+      // Only the first usable replay on a replacement, verified socket can
+      // settle sends from the closed one. Keep the confirmed ordering floor
+      // and lastSent, so a retry is newer than every abandoned stamp.
+      resume(v) {
+        const rev = revOf(v), w = writerOf(v);
+        if (rev && (rev < highest || (rev === highest && w < highestWriter))) {
+          return { kind: 'stale', rev, writer: w };
+        }
+        const lost = inflight.some((e) => e.rev > rev);
+        inflight = [];
+        return { ...this.receive(v), lost };
+      },
       // A replay that shows the state up to this rev: the pushes up to it are history, not waiting any more.
       clearThrough(rev) { inflight = inflight.filter((e) => e.rev > rev); },
       pending(rev) { return inflight.some((e) => e.rev === rev); },
