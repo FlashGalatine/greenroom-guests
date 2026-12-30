@@ -38,6 +38,109 @@ export async function verifyRoleRender({ browser, startExtra, newPage, slot, che
       { vdoLabel: 'DELTA', displayName: 'Delta Prime', role: 'commentator' },
     ],
   };
+  // A different polling order does not confer permission to write. Test both
+  // iframe clients in one room, with an unpinned legacy observer as well.
+  {
+    const room = 'role-order';
+    prod.doAction('VDO Push', { payload: JSON.stringify({
+      ...seed, room, slots: [slot(1, { label: 'MANUAL' }), slot(2), slot(3), slot(4)],
+      roleSlots: [{ role: 'commentator', seat: 1 }],
+      directory: [{ ...seed.directory[0], role: 'commentator' }, ...seed.directory.slice(1)],
+    }) });
+    await state('GRN-248: seeded a role queue', (v) => v.room === room);
+    const panel = await makePage(), other = await makePage();
+    const writer = (p) => p.evaluate(() => window.__GR_WRITER);
+    const list = async (p, ...guests) => {
+      const f = p.frames().find((x) => x.url().includes('/mock/vdo-director.html'));
+      if (!f) throw new Error('Missing local director fixture');
+      await f.evaluate((gl) => {
+        window.__setRoster(gl);
+        parent.postMessage({ guestList: gl }, location.origin);
+      }, Object.fromEntries(guests.map(([label, streamID], i) => [i + 1, { label, streamID }])));
+    };
+    const a = ['ALPHA', 'aaa111'], d = ['DELTA', 'ddd444'], c = ['CHARLIE', 'ccc333'];
+    const pushes = async () => (await api.actions()).filter((x) => x.name === 'VDO Push').map((x) => JSON.parse(x.args.payload));
+    try {
+      await panel.goto(api.base + '/control/control.html?sbport=' + ws + '&instance=greenroom-mock');
+      await state('GRN-249: immediate first fill from the designated dock', saved);
+      const dockId = await writer(panel);
+      await list(panel, a, d, c);
+      const line = panel.locator('#roleWait');
+      await line.filter({ hasText: 'Delta Prime' }).waitFor();
+      const order = await line.textContent();
+      check('GRN-248: the first arrival leads the display despite reversed directory order',
+        order.includes('Delta Prime') && order.indexOf('Delta Prime') < order.indexOf('Charlie Prime') &&
+        order.includes('1. Delta Prime'), order);
+      await list(panel, a, ['CHARLIE', 'same'], ['DELTA', 'same']);
+      await sleep(350);
+      const blocked = await line.textContent();
+      check('GRN-248: two labels claiming one stream are both marked blocked',
+        (blocked.match(/shared stream ID/g) || []).length === 2 && !blocked.includes('1. '), blocked);
+      await list(panel, a, c, d);
+      await sleep(350);
+      check('GRN-248: conflict recovery retains arrival order', (await line.textContent()).includes('1. Delta Prime'));
+
+      await api.clear();
+      await other.goto(api.base + '/control/director-min.html?sbport=' + ws);
+      const minId = await writer(other);
+      await other.waitForFunction(() => [...document.querySelectorAll('iframe')].some((f) => f.src.includes('vdo-director.html')));
+      for (let i = 0; i < 2; i++) {
+        await list(other, ['ALPHA', 'other'], c, ['MANUAL', 'only-on-standby']);
+        await sleep(250);
+      }
+      const foreign = await pushes();
+      check('GRN-249: even an older unpinned standby cannot write its different camera',
+        !foreign.some((v) => v.writer === minId) && saved((await api.state()).vdo) &&
+          !(await api.state()).vdo.slots[0].streamID);
+      await api.clear();
+      await list(panel, ['ALPHA', 'new'], c, d);
+      await state('GRN-249: current director replaces a confirmed stream promptly',
+        (v) => v.writer === dockId && occupant(v, 'commentator') === 'new', 3500);
+      await list(panel, c, d);
+      await state('GRN-249: departure immediately blanks the stream during grace',
+        (v) => v.writer === dockId && v.roleSlots[0].label === 'ALPHA' && !occupant(v, 'commentator'), 3500);
+      await list(panel, ['ALPHA', 'back'], d, c);
+      await state('GRN-249: the same guest immediately refills the held seat',
+        (v) => v.writer === dockId && occupant(v, 'commentator') === 'back', 3500);
+      const sent = await pushes();
+      check('GRN-249: one transition each for replacement, departure and rejoin',
+        sent.length === 3 && sent.every((v) => v.writer === dockId), String(sent.length));
+
+      // A saved feed in a cold iframe keeps its startup grace. Hand off to a warm observer.
+      await other.clock.setFixedTime(new Date(Date.now() + 20000));
+      await panel.setChecked('#vdoAlwaysOn', true);
+      await list(other, ['ALPHA', 'other'], c);
+      await state('GRN-249: after handoff only the new director supplies its own camera',
+        (v) => v.writer === minId && occupant(v, 'commentator') === 'other');
+      await list(panel, a, d, c);
+      await sleep(400);
+      const local = await line.textContent();
+      check('GRN-248: standby shows an unordered local list without position or predicted next guest',
+        /unordered/i.test(local) && !local.includes('1. ') && !/next/i.test(local), local);
+      await api.clear();
+      await list(panel, ['ALPHA', 'stale'], d, c);
+      await list(other, ['ALPHA', 'other'], c);
+      await sleep(900);
+      check('GRN-249: disagreeing repeats settle with no extra sends', !(await pushes()).length);
+
+      const samples = await panel.evaluate(() => [10, 50, 100].map((size) => {
+        const directory = Array.from({ length: size }, (_, i) => ({ vdoLabel: 'g' + i, displayName: 'Guest ' + i, role: 'desk' }));
+        const roster = directory.map(({ vdoLabel: label }) => ({ label, streamID: label }));
+        const cfg = { directory, slots: [], roleSlots: [{ role: 'desk', seat: 1 }] };
+        const order = new Set(roster.map((g) => g.label));
+        const node = document.createElement('div');
+        const start = performance.now();
+        for (let k = 0; k < 100; k++) {
+          const result = GRRoles.waiting(cfg, roster, { order }, GRDir.fold);
+          node.textContent = result.rows.map((r) => r.position + '. ' + r.name).join(', ');
+        }
+        return { size, meanMs: (performance.now() - start) / 100, last: node.textContent.endsWith(size + '. Guest ' + (size - 1)) };
+      }));
+      console.log('GRN-250 queue text rendering (100 updates per size)', JSON.stringify(samples));
+      check('GRN-250: indexed queue text renders at 10, 50 and 100 guests', samples.every((s) => s.last));
+    } finally { await Promise.all([panel.close(), other.close()]); }
+  }
+
   // The two iframes keep polling across a handoff. The previous controller's
   // missing timestamp and waiting order must not survive its return to duty.
   {

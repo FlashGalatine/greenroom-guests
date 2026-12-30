@@ -339,7 +339,13 @@ or an OBS **Custom Browser Dock** (Docks → Custom Browser Docks…).
    meant for one guest.
 5. When a guest is live, pick them in a **Guest Slot** dropdown, one slot at a time; the slot's overlay source
    (§3) shows them. Bind a guest once: from then on the slot follows that label when the guest leaves and
-   comes back.
+   comes back. **Pin** follows one push ID. Use **new guest link** to give
+   that guest a fixed `&push` and have them reuse the same link. The default
+   link can give them a new ID on rejoin. **Unpin** to follow the label again.
+
+**Local link only** means the builder changed on this page while the dock
+could not safely save, for example during sync or with a newer saved schema.
+A later sync can bring back the saved guest. Keep a copy of any link you need.
 
 What the invite options do ("Invite & Director Links"):
 
@@ -357,6 +363,8 @@ What the invite options do ("Invite & Director Links"):
   leading `&` is added when you leave it off, flags that load script or style, send events away, or name the room,
   stream or password are dropped (with a warning under the field), and the overlay adds `&solo` to each slot's view
   address unless the flags already hold `solo` or `scene` (a view without either would show the whole room).
+  A raw `+` means a space. Write `%2B` for a literal plus. Both `?` and `&`
+  separate flags, so use `%3F` and `%26` inside a value.
 
 Auto-follow needs **one long-lived director** (it hosts the hidden
 vdo.ninja director iframe that re-resolves labels → streamIDs every 2.5 s): the
@@ -412,9 +420,15 @@ drop the guest for good (undo with **Un-ignore removed**), or untick **auto-add
 guests** to stop inventing names at all — see docs/PROTOCOL.md for the
 `directoryAutoAdd` / `directoryIgnored` wire fields.
 
+If a local draft shares a label or Discord ID with a saved guest, it stays
+separate on reload. Change its key, finish it as a separate guest or use **×**
+and confirm **Discard**. Discarding the draft leaves the saved guest and the
+ignore list alone.
+
 For nameplates on numbered slots, labels are matched ignoring case, `_` versus a space and vdo.ninja's HTML
 escaping (`Guest_One` is `Guest One`), and two labels that differ only in case
-can be two guests. A row you have **named yourself is never linked to a Discord
+can be two guests. A label longer than 400 UTF-16 code units must match
+in full, including case and punctuation. A row you have **named yourself is never linked to a Discord
 user by name** (Discord names are self-chosen): when a voice user has the same
 name the row offers "link <name> (<id>)?" for you to accept or reject (with two
 or more voice users of that name it offers nothing and says so: set the ID
@@ -484,7 +498,11 @@ duplicate directory labels before using them for roles.
 **When the seats fill up**, extra guests wait in the order the director first
 sees them. Existing occupants stay in place. A numbered webcam assignment
 has priority over auto-fill. Remove the numbered binding to let that camera
-join the queue.
+join the queue. **Waiting by role** numbers eligible guests separately
+for each role. **Blocked** gives the reason a guest cannot take a seat,
+such as a shared stream ID or a different pin. **Local guests (unordered)**
+means this page has no reliable arrival order. Use the designated director
+for queue positions.
 
 **Release guest** frees an occupied or reconnecting role slot in one click.
 The guest can stay in VDO. Greenroom sets **this show** to **No auto-fill**

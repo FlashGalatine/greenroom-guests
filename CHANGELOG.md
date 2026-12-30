@@ -11,6 +11,15 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
 
 ## [Unreleased]
 
+- The dock shows eligible guests in the director’s order for each role and
+  explains blocked cameras. The standby shows an unordered list. A camera
+  confirmed in one numbered slot no longer confirms a second slot by label.
+- Open guest choices and conflicting drafts survive roster updates. A draft
+  can be discarded separately. Exact-case matches take priority during
+  auto-add, including when the book is full. Long labels use their full text.
+- The invite builder explains local changes and saved camera or microphone
+  restrictions. In view flags a raw `+` means space and `%2B` means plus.
+
 - The optional bridge now requires [a per-installation profile](docs/STREAMERBOT-SETUP.md#5-the-discord-bridge-sidecar-optional).
   Set it up before refreshing the hidden launch action. A wrong, silent or
   refusing peer gets no voice feed. A replacement waits for the previous
@@ -139,7 +148,7 @@ Documentation and code comments only. The setup guide and the README get the sec
 
 ### Added
 
-- **First run** (setup guide §4, README Quick start): room and password, the confirming first Save, director on, the guest link, binding the slots, and what each state of the control page's pill means (`director: idle`, `no saved config yet`, `connected to SB — waiting for state`). What each invite option does: the default link makes vdo.ninja ask every guest for a display name; hash mode still makes the guest type the password (`&hash=` is vdo.ninja's own 4-character check, so use a long room name and password), plaintext puts it in the link, none emits a bare `&password`; fps and the bitrates cap what the guest sends, and there are no width, height, codec, require-approval or room-cap options; the view flags' default, the added `&`, the always-kept `&solo` and the flags that are dropped.
+- **First run** (setup guide §4, README Quick start): room and password, the confirming first Save, director on, the guest link, binding the slots, and what each state of the control page's pill means (`director: idle`, `no saved config yet`, `connected to SB — waiting for state`). What each invite option does: the default link makes vdo.ninja ask every guest for a display name; hash mode still makes the guest type the password (`&hash=` is vdo.ninja's own 4-character check, so use a long room name and password), plaintext puts it in the link, none emits a bare `&password`; fps and the bitrates cap what the guest sends, and there are no width, height, codec, require-approval or room-cap options; the view flags' default, the added `&`, the added `&solo` unless `solo` or `scene` is already present and the flags that are dropped.
 - **Audio**: tick **Control audio via OBS** on the four guest-slot sources; to hear guests yourself, **Monitor and Output** on a device Desktop Audio does not capture. A test-recording item in the live checklist (not yet checked) and a troubleshooting entry "I hear guests but viewers don't".
 - **Start order and the dock**: start Streamer.bot before OBS; a dock that says "failed to load" needs Retry; a 1×1 `director-min` source in a scene that is always shown is the recommended director (OBS throttles a hidden source), with the dock for editing; troubleshooting lines for "director: not responding, retrying" and the 15-second "still connecting…", for a slot that is empty while its nameplate shows, and for a hidden director-min.
 - **Ports and addresses**: `?sbport` on every address, `--sb-ws-url` in the `.bat` or in the action's `psi.Arguments` (never `Environment.SetEnvironmentVariable` in the action), the guard port and the exit grace, and why only `http://127.0.0.1` or `localhost` works (the director refuses an insecure page).

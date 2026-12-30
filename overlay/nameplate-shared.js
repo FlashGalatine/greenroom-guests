@@ -99,12 +99,13 @@ window.GRNameplate = (function () {
   // A label is normalised ONLY into a key; the raw label stays the slot key and is what is stored. canon() decodes vdo.ninja's HTML
   // escaping (it escapes twice: "Tom &amp;amp; Jerry"), reads '_' as a space, applies NFC, drops invisible characters (zero-width
   // joiners and spaces, the soft hyphen, ...) and collapses whitespace; it repeats until the text is stable (at most 10 passes, on
-  // the first 400 characters), so canon(canon(x)) === canon(x). fold() also folds case, and canonises once more afterwards: a
+  // labels up to 400 UTF-16 code units). Longer labels use only their complete raw text. fold() also folds case, and canonises once more afterwards: a
   // lower-cased text can be longer (U+0130 becomes two characters) and so fold(fold(x)) === fold(x) as well. Two labels are
   // "exactly equal" when their canons are equal. A label made only of invisible characters has an empty canon: it matches an entry
   // whose label is the same raw text, and nothing else.
   function decodeHtml(s) {
-    let t = String(s ?? '').slice(0, 400);
+    let t = String(s ?? '');
+    if (t.length > 400) return t;
     for (let i = 0; i < 10; i++) {
       const d = t.replace(/&(lt|gt|quot|#39|#x27|apos);/gi, (m, n) => ({ lt: '<', gt: '>', quot: '"', '#39': "'", '#x27': "'", apos: "'" }[n.toLowerCase()])).replace(/&amp;/gi, '&');
       if (d === t) break;
@@ -113,7 +114,8 @@ window.GRNameplate = (function () {
     return t;
   }
   function canon(s) {
-    let t = String(s ?? '').slice(0, 400);
+    let t = String(s ?? '');
+    if (t.length > 400) return t; // an unexamined suffix can never claim a shorter label
     for (let i = 0; i < 10; i++) {
       const d = decodeHtml(t).replace(/_/g, ' ').normalize('NFC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/g, ' ').trim();
       if (d === t) break;
@@ -121,20 +123,23 @@ window.GRNameplate = (function () {
     }
     return t;
   }
-  function fold(s) { return canon(canon(s).toLowerCase()); }
+  function fold(s) {
+    const c = canon(s);
+    return c.length > 400 ? c : canon(c.toLowerCase());
+  }
   // Does the label draw anything? (U+2800, the Braille blank, is not whitespace but shows nothing.)
-  function hasGlyph(s) { return /[^\s⠀ㅤᅟᅠ]/u.test(canon(s)); }
+  function hasGlyph(s) { return /[^\s_\p{Default_Ignorable_Code_Point}⠀ㅤᅟᅠ]/u.test(canon(s)); }
 
   // Which directory entry stands for this live label? Collect every entry whose key matches, then prefer an exact-case match (equal
   // canon), then a curated entry over an auto one, then the first in array order.
   function findByLabel(dir, label) {
     const c = canon(label);
-    if (!c) {
-      const raw = String(label ?? '').trim();
+    if (!c || c.length > 400) {
+      const raw = c || String(label ?? '').trim();
       if (!raw) return null;
       let same = null;
       for (const e of Array.isArray(dir) ? dir : []) {
-        if (!e || !e.vdoLabel || String(e.vdoLabel).trim() !== raw) continue;
+        if (!e || !e.vdoLabel || (c ? String(e.vdoLabel) : String(e.vdoLabel).trim()) !== raw) continue;
         if (!same || (same.auto && !e.auto)) same = e;
       }
       return same;
@@ -145,7 +150,7 @@ window.GRNameplate = (function () {
     for (const e of Array.isArray(dir) ? dir : []) {
       if (!e || !e.vdoLabel) continue;
       const ec = canon(e.vdoLabel);
-      if (fold(ec) !== f) continue;
+      if (ec.length > 400 || fold(ec) !== f) continue;
       const rank = (ec === c ? 0 : 2) + (e.auto ? 1 : 0);
       if (rank < hitRank) { hit = e; hitRank = rank; }
     }

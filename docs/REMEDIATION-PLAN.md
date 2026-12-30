@@ -245,33 +245,49 @@ Use the same fixtures for the allocator, dock and designated director. Protect c
 
 #### GRN-248 · Tell the operator who can take the next seat · Medium
 
-[`control/control.html`](../control/control.html#L2870-L2893) and [`control/role-slots.js`](../control/role-slots.js#L84-L166)
+[`control/control.html`](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/control/control.html#L2870-L2893) and [`control/role-slots.js`](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/control/role-slots.js#L84-L166)
 
 Reversing two arrivals changed the next seated guest but left the displayed order unchanged at both 0 and 10 seconds. Guests blocked by a manually used stream ID or a shared ID appeared to be waiting normally.
 
 Derive reasons from the same eligibility rules as the allocator. Use the designated director’s order where known. Label a non-authoritative list as unordered. Never invent an expected next guest.
 
-- [ ] Reverse arrivals, retry a blocked ID, exercise duplicate labels, pinned IDs, manual reservations, release, handoff and rejoin. The next eligible guest must match the display and existing occupants must stay put.
+- [x] Reverse arrivals, retry a blocked ID, exercise duplicate labels, pinned IDs, manual reservations, release, handoff and rejoin. The next eligible guest must match the display and existing occupants must stay put.
 
 #### GRN-249 · Specify how role-only stream changes converge · Low
 
-[`control/vdo-rev.js`](../control/vdo-rev.js#L62-L76) and both director clients
+[`control/vdo-rev.js`](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/control/vdo-rev.js#L62-L76) and both director clients
 
 A stream-ID-only change classified as `ids` for numbered slots and `other` for role seats. The difference is confirmed. A real two-director oscillation remains unproven.
 
 Describe the intended guard for each change. Cover fill, replacement, departure and handoff before changing the comparison. Keep genuine departures prompt.
 
-- [ ] Run two simulated observers with different roster timing. Require a single designated writer, bounded sends, immediate valid fills and no stale camera during grace.
+- [x] Run two simulated observers with different roster timing. Require a single designated writer, bounded sends, immediate valid fills and no stale camera during grace.
 
 #### GRN-250 · Avoid repeated waiting-list searches · Low
 
-[`control/control.html`](../control/control.html#L2870-L2893)
+[`control/control.html`](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/control/control.html#L2870-L2893)
 
 Fixture sizes of 10, 50 and 100 generated 100, 2,500 and 10,000 roster comparisons respectively, plus as many directory comparisons. No on-air latency was measured.
 
 Reuse per-update indexes for exact labels, folded labels, IDs and collisions if profiling justifies the change. Share the result with the eligibility display.
 
-- [ ] Compare operation counts and render time at normal and stress sizes. Preserve exact-case selection, all collision reasons and stable seating. Defer caching if it adds complexity without measurable benefit.
+- [x] Compare operation counts and render time at normal and stress sizes. Preserve exact-case selection, all collision reasons and stable seating. Defer caching if it adds complexity without measurable benefit.
+
+**Verified in Sprint 27.** The [allocator and preview](../control/role-slots.js) share the roster index, manual reservations, pin checks and collision rules. Only a designated director with a known arrival order numbers eligible guests, separately for each role. A standby lists local guests without ranking them. A blocked camera has a reason and no position. The [timeline tests](../tools/verify-role-slots.mjs) cover reversed arrivals, retry, release, handoff, rejoin and both reconnect settings.
+
+The [two-page simulation](../tools/verify-role-render.mjs) varied the observer timing and roster. The designated page sent one update per replacement, confirmed departure and return, with none on repeated observations. A confirmed departure blanked the camera throughout grace. The new director took over after handoff. A role-only ID change stays classified as `other`. The two-poll guard on numbered corrections still applies to `ids`.
+
+A local Edge run compared the waiting-list block before and after the change. Each sample included the text update, without layout or network. Times are medians of seven sets of 100 updates after warm-up.
+
+| Guests | Roster label reads before → after | Milliseconds per update before → after |
+| ---: | ---: | ---: |
+| 10 | 100 → 10 | 0.013 → 0.022 |
+| 50 | 2,500 → 50 | 0.116 → 0.101 |
+| 100 | 10,000 → 100 | 0.213 → 0.196 |
+
+The extra checks cost a few microseconds at ten guests. The new test counts 30, 150 and 300 reads including directory labels. Indexes live for one update. These timings cannot predict OBS latency.
+
+**Earlier review.** C20–C29, C53 and the comments on PRs #7, #9 and #12 now have checks or clarifications. Numbered slots confirm their own feeds. Open choices survive roster updates. A conflicting local draft survives reload and has a separate discard action. Exact-case voice matches take priority and a pending match survives cap eviction. Long labels cannot borrow a shorter guest’s plate. The [setup guide](STREAMERBOT-SETUP.md) covers pins, link-only changes and view flag escaping.
 
 ### Sprint 28 · Make test failures trustworthy
 
@@ -353,7 +369,7 @@ Keep the earlier review numbers separate from the GRN inventory. These results a
 | --- | --- | --- |
 | C13 | [The backup schema](../control/backup-format.js) comes from the shared revision module. | Verified in Sprint 25. Both paths reject a newer configuration. |
 | C30 and the duplicate-key PR #9 comments | **High.** With an edit focused, reversing two case-only or identical labels sent the changed name to the other guest despite distinct Discord IDs. The ordinary-label control passed. | Verified in Sprint 23. Reordered edits kept the guest ID and display name together. Ambiguous edits produced no write. |
-| C22 and C23 | **Medium.** A typed draft survived a normal reload, appeared on another populated profile and disappeared on an empty replay. A duplicate-key draft also disappeared beside a curated entry after reload. | Sprint 23 verified per-profile draft storage and recovery after an empty sync. In Sprint 27, cover duplicate keys and offer a choice before absorbing or discarding conflicting fields. |
+| C22 and C23 | **Medium.** A typed draft survived a normal reload, appeared on another populated profile and disappeared on an empty replay. A duplicate-key draft also disappeared beside a curated entry after reload. | Sprint 23 verified per-profile draft storage and recovery after an empty sync. Sprint 27 keeps a conflicting draft separate. The operator can edit, complete or confirm discarding just the draft. Discarding it preserves the saved guest and ignore list without sending a push. |
 | C4, C8, C17 | The C# harness exercised 26,042 inputs. The older changelog says 26,036. [One nudge assertion](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/verify.mjs#L784) passes a literal true. [The environment test](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/verify.mjs#L4267-L4284) checks a forbidden destination and a truthy process result. | In Sprint 28, check both quiet and working frames. Assert a successful save of a unique fixture from the intended mock and no contact with the excluded endpoint. Correct the count. |
 | C68 | Replaying a caught suite exception twice through the [mutation runner](../tools/mutation/run.mjs#L130-L156) classified it as `KILLED` both times. | In Sprint 28, separate assertion failures, suite exceptions, startup failures, skips and timeouts. A repeated exception must never count as a confirmed kill. Revisit the seven pre-existing patches that no longer apply (M07, M13, M14, M17a, M17b, M18, M52). |
 

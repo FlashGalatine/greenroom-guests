@@ -176,6 +176,9 @@
   // This page is the designated director when the dock's "director-min.html is my always-on director" box is ticked (decision 14 A).
   // Then it alone corrects stream IDs after adopting someone else's state; otherwise it keeps its earlier behaviour.
   const isDesignated = () => cfg.alwaysOnDirector === 'director-min';
+  // Preserve the legacy numbered-only fallback. A standby must never
+  // introduce an auto-add or a numbered correction into a role snapshot.
+  const mayPublish = () => isDesignated() || (!profile.pinned && !cfg.roleSlots.length);
   // The director iframe's loop (control/director-loop.js), shared with control.html: a Worker tick, replies only from the
   // frame and the allowed origins, silence named, reload with backoff, and the settle session for stream IDs.
   const directorLoop = GRDirector.create({
@@ -353,7 +356,7 @@
     for (const k of [...autoAdded]) if (!have.has(k)) autoAdded.delete(k);
   }
   function runAutoAdd() {
-    if (!profile.fresh || !cfg.directoryAutoAdd) return false;
+    if (!profile.fresh || !mayPublish() || !cfg.directoryAutoAdd) return false;
     const res = GRDir.autoPopulate({
       directory: cfg.directory,
       ignored: cfg.directoryIgnored,
@@ -392,7 +395,7 @@
       // the held resolution is kept.
       let streamID;
       if (!s.label || directorOff) streamID = '';
-      else if (hasRoster) streamID = VdoParse.resolveStream(roster, s.label, s.streamID, String(s.pushID || ''), directorLoop.sess, nowMs, window.__VDO_SETTLE_MS || VdoParse.SETTLE_MS);
+      else if (hasRoster) streamID = VdoParse.resolveStream(roster, s.label, s.streamID, String(s.pushID || ''), directorLoop.sess, nowMs, window.__VDO_SETTLE_MS || VdoParse.SETTLE_MS, i + 1);
       else streamID = String(s.streamID || '');
       s.streamID = streamID;
       return Object.assign({
@@ -436,7 +439,7 @@
   // the Discord feed, which needs no director at all) only needs synced;
   // assemblePayload preserves the adopted streamIDs while hasRoster is false.
   function assembleAndPush(fromRoster) {
-    if (schemaTooNew || !profile.fresh || (profile.pinned && !isDesignated())) return;
+    if (schemaTooNew || !profile.fresh || !mayPublish()) return;
     if (fromRoster && !hasRoster) return;
     const state = assemblePayload(!!fromRoster);
     const sig = GRRev.sigOf(state);

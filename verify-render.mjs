@@ -2119,15 +2119,18 @@ async function main() {
         check('R14l: …and once the field (and the box after it) is left the panel shows the foreign change (the deferred render runs)', shown);
         await p.close();
       }
-      // (d) The panel is not frozen while a select has focus (GRN-87); a committed select does not keep focus (GRN-199).
+      // (d) Preserve the open select itself while adding live choices (GRN-87, C20). a committed select does not keep focus (GRN-199).
       if (want('d')) {
         const x = await seededMock(SEED_G);
         const p = await openControl(x, LIVE, SEED_G);
         await wait(p, () => /director: connected/.test(document.getElementById('vdoStatus')?.textContent || ''), null, 9000);
         await p.focus('#vdoSlots .vdo-slot-row[data-slot="3"] .vdo-label-sel');
+        const before = await p.evaluateHandle(() => document.activeElement);
         await frameOf(p).evaluate(() => window.__setRoster({ 0: { streamID: 'dIrEcToR00', label: '' }, 1: { streamID: 'aaa111', label: 'ALPHA' }, 2: { streamID: 'bbb222', label: 'BRAVO' }, 3: { streamID: 'ccc333', label: 'CHARLIE' } }));
         const got = await wait(p, () => [...document.querySelectorAll('#vdoSlots .vdo-slot-row[data-slot="3"] .vdo-label-sel option')].some((o) => o.value === 'CHARLIE'), null, 9000);
-        check('R14m: with focus on a slot\'s label select, a guest who joins the room appears in the panel (the render is deferred only while a Discord ID is typed)', got);
+        check('R14m: a new label appears without replacing or blurring the open select',
+          got && await p.evaluate((el) => el.isConnected && el === document.activeElement, before));
+        await before.dispose();
         await p.focus('#vdoSlots .vdo-slot-row[data-slot="4"] .vdo-label-sel');
         await p.selectOption('#vdoSlots .vdo-slot-row[data-slot="4"] .vdo-label-sel', 'BRAVO');
         await sleep(300);
@@ -2666,6 +2669,26 @@ async function main() {
           await sleep(900);
           const rows = await p.evaluate(() => [...document.querySelectorAll('#vdoDirectory .vdo-dir-row')].map((r) => r.querySelector('textarea.vdo-dir-socials').value));
           check('R15i1: a draft whose label another guest already holds (with socials typed) survives another page\'s push', rows.length === 4 && rows.includes('twitch ZedTV'), JSON.stringify(rows));
+          await p.reload();
+          const intact = await wait(p, () => [...document.querySelectorAll('#vdoDirectory .vdo-dir-row')].some((r) =>
+            r.querySelector('textarea.vdo-dir-socials')?.value === 'twitch ZedTV'), null, 4000);
+          const saved = await dirOf(x), original = byName(saved, 'Bravo Boss');
+          check('R15i3: a draft with an existing curated label survives reload privately',
+            intact && saved.length === 3 && !!original && !original.socials?.length);
+          if (intact) {
+            const draft = p.locator('#vdoDirectory .vdo-dir-row').nth(3);
+            const choice = await draft.locator('.draft-conflict').count();
+            await x.api.clear();
+            let prompt = '';
+            p.once('dialog', async (d) => { prompt = d.message(); await d.accept(); });
+            await draft.locator('.vdo-dir-remove').click();
+            await sleep(450);
+            const state = (await x.api.state()).vdo;
+            check('R15i4: explicit draft disposal never ignores or writes over the curated guest',
+              choice === 1 && /discard.*draft/i.test(prompt) && !(await pushPayloads(x)).length &&
+              !(state.directoryIgnored || []).includes('vdo:bravo') && !!byName(state.directory, 'Bravo Boss') &&
+              await p.locator('#vdoDirectory .vdo-dir-row').count() === 3);
+          }
           await p.close();
         }
         {
@@ -3209,6 +3232,16 @@ async function main() {
         check('R17d: the label and push boxes explain themselves; "new guest link" fills a unique label and a random push ID; Copy empties both so the next link starts blank; the next one is different',
           hints.every(Boolean) && /^[\w-]{4,}$/.test(filled.label) && /^[\w-]{6,}$/.test(filled.push) && l1.includes('&label=' + filled.label) && l1.includes('&push=' + filled.push)
           && after.label === '' && after.push === '' && /&label$/.test(l2) && second.label !== filled.label && second.push !== filled.push, JSON.stringify({ hints, filled, after, second, l1, l2 }));
+        await p.evaluate(() => {
+          navigator.clipboard.writeText = () => new Promise((resolve) => { window.__finishCopy = resolve; });
+        });
+        await p.click('#btnVdoInviteCopy');
+        await p.click('#btnVdoInviteNew');
+        const third = await link(p);
+        await p.evaluate(() => window.__finishCopy());
+        const afterCopy = await link(p);
+        check('R17d2: a delayed clipboard result cannot clear the next guest link',
+          third.includes('&push=') && afterCopy === third && !third.includes(second.push));
         await p.close();
       }
       // (e) The roster pill counts guests without a label (GRN-82).
@@ -3347,9 +3380,9 @@ async function main() {
         check('R17i: a rejected frame rate keeps its text and its red mark when another page\'s push redraws the builder', st.v === '1920x1080' && st.bad, JSON.stringify(st));
         await p.close();
       }
-      // (j) Copying a link never asks anything (a page holding a newer config would otherwise alert on every Copy).
+      // (j) On a newer schema link edits stay local. Copying a link never asks anything (a page holding a newer config would otherwise alert on every Copy).
       if (want('j')) {
-        const sd = mkSeed({ schemaVersion: 2 });
+        const sd = mkSeed({ schemaVersion: 999 });
         const x = await seededMock(sd);
         const p = await newPage(browser, { width: 920, height: 1500 }, mockDir(x, QUIET));
         const dlgs = [];
@@ -3362,19 +3395,20 @@ async function main() {
         await sleep(500);
         await p.click('#btnVdoInviteNew');
         await sleep(300);
-        check('R17j: Copy and "new guest link" open no dialog on a page that holds a newer-schema config (they change what is on screen, not the saved config)', dlgs.length === 0, JSON.stringify(dlgs));
+        check('R17j: a newer-schema invite is explicitly local and never pushed',
+          dlgs.length === 0 && !(await pushPayloads(x)).length && await p.isVisible('#inviteLocal'), JSON.stringify(dlgs));
         await p.close();
       }
       // (k) Older saved 'no video' / 'no audio' boxes now stop the guest sending: say so (GRN-84 migration).
       if (want('k')) {
-        const sd = mkSeed({ invite: { passwordMode: 'plaintext', noVideo: true } });
+        const sd = mkSeed({ invite: { passwordMode: 'plaintext', noVideo: true, askName: true } });
         const x = await seededMock(sd);
         const p = await openControl(x, QUIET, sd);
         const note = await p.evaluate(() => { const e = document.getElementById('vdoInvLegacy'); return !!e && !e.hidden ? e.textContent : ''; });
         await p.uncheck('#vdoInvNoVideo');
         await sleep(300);
         const gone = await p.evaluate(() => { const e = document.getElementById('vdoInvLegacy'); return !e || e.hidden; });
-        check('R17k: a config saved by an older page with "no video" ticked gets a note that new links now stop the guest sending video; it goes once the box is changed', /stop the guest sending|stops the guest/i.test(note) && gone, JSON.stringify({ note, gone }));
+        check('R17k: even after an automatic save adds askName, a config with "no video" ticked gets a note that new links now stop the guest sending video; it goes once the box is changed', /stop the guest sending|stops the guest/i.test(note) && gone, JSON.stringify({ note, gone }));
         await p.close();
       }
     }

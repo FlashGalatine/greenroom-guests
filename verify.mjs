@@ -793,6 +793,16 @@ async function main() {
       // ── review fixes ──
       // the composite rule: a stream under the held label that is NOT the held one never takes the slot while the director settles
       const fresh = () => ({ startedAt: null, seen: new Set() });
+      const twinCheck = (pinned) => {
+        const session = { startedAt: 1, seen: new Set() };
+        const look = (room, i, held) => P.resolveStream(room, 'Shared', held, pinned ? held : '', session, 2000, 10000, i);
+        const first = [R('Shared', 'a')];
+        return look(first, 1, 'a') === 'a' && look(first, 2, 'b') === 'b' &&
+          look([], 1, 'a') === '' && look([], 2, 'b') === 'b' &&
+          look([R('Shared', 'b')], 2, 'b') === 'b' && look([], 2, 'b') === '';
+      };
+      check('Two numbered slots sharing one label settle independently, with and without pins',
+        twinCheck(false) && twinCheck(true));
       check('resolveStream: while the director is settling, another stream with the same label (reported first) does NOT take the slot, in either order',
         P.resolveStream([R('ALPHA', 'zzz999')], 'ALPHA', 'aaa111', '', fresh(), 5000, 10000) === 'aaa111'
         && P.resolveStream([R('ALPHA', 'zzz999'), R('ALPHA', 'aaa111')], 'ALPHA', 'aaa111', '', fresh(), 5000, 10000) === 'aaa111'
@@ -1109,8 +1119,16 @@ async function main() {
       const c5b = D.autoPopulate({ directory: [], ignored: [D.labelKey('A\uFFFD'), D.labelKey('A\uFFFD\uFFFD')], labels: ['A\uD83D\uDE00'], users: {} });
       const c5long = 'a'.repeat(399) + '\uD83D\uDE00b', c5cutKey = D.labelKey(c5long);
       const c5c = D.autoPopulate({ directory: [], ignored: [c5cutKey.replace(/\p{Cs}/gu, '\uFFFD')], labels: [c5long, 'OTHER'], users: {} });
-      check('C5: …and a label whose key ends in half a pair (the 400-unit cut falls inside an emoji) is ignored by the key as Streamer.bot stores it',
-        /\p{Cs}/u.test(c5cutKey) && c5c.directory.map((e) => e.vdoLabel).join() === 'OTHER', JSON.stringify({ cut: /\p{Cs}/u.test(c5cutKey), n: c5c.directory.length }));
+      const oldCut = 'vdo:' + 'a'.repeat(399) + '\uFFFD';
+      const c5legacy = D.autoPopulate({ ignored: [oldCut], labels: [c5long, 'OTHER'] });
+      check('C5: old ignore keys split inside an emoji still block the original long label',
+        c5legacy.directory.map((e) => e.vdoLabel).join() === 'OTHER');
+      check('C5: new ignore keys preserve the entire emoji and distinguish suffixes',
+        !/\p{Cs}/u.test(c5cutKey) && c5cutKey === 'vdo:' + c5long && c5c.directory.map((e) => e.vdoLabel).join() === 'OTHER' &&
+        D.autoPopulate({ ignored: [c5cutKey], labels: [c5long, c5long + '2'] }).directory[0]?.vdoLabel === c5long + '2');
+      const c5visible = D.autoPopulate({ labels: [c5long, '\u200B'.repeat(401)] });
+      check('C29: a long auto name keeps the whole text, and a long invisible label is skipped',
+        c5visible.directory.length === 1 && c5visible.directory[0].displayName === c5long);
       check('C5: a live label with a lone surrogate (high or low) is ignored when directoryIgnored holds the key of its U+FFFD form (an x on the row Streamer.bot rewrote sticks); other labels are still added',
         c5a.directory.map((e) => e.vdoLabel).join() === 'OTHER' && c5a.appended.length === 1, JSON.stringify(c5a.directory.map((e) => e.vdoLabel)));
       check('C5: …the mapping is that narrow: canon/fold keep a lone surrogate (its labelKey differs from the stored form\'s), and a paired surrogate (an emoji) is not mapped to U+FFFD',
@@ -1142,6 +1160,20 @@ async function main() {
       const many2 = D.autoPopulate({ directory: curated, ignored: [], labels: [], users: { '300000000000000001': { username: 'Bob' }, '300000000000000002': { username: 'bob' } } });
       check('two Discord users with the name of one curated entry are both reported as suggestions for it (the dock calls that ambiguous and offers neither)', many2.suggested.length === 2 && many2.suggested.every((x) => x.index === 0) && many2.directory[0].discordUserId === '');
       const oldA = Array.from({ length: 49 }, (_, i) => ({ vdoLabel: 'OLD' + String(i).padStart(2, '0'), discordUserId: '', displayName: 'OLD' + i, socials: [], auto: true }));
+      const voiceFirst = (displayName, discordUserId) => ({ vdoLabel: '', discordUserId, displayName, socials: [], auto: true });
+      const casePair = [voiceFirst('sam', '21'), voiceFirst('Sam', '22')];
+      const paired = D.autoPopulate({ directory: casePair, labels: ['Sam', 'sam'] });
+      const loneCase = D.autoPopulate({ directory: casePair.slice(0, 1), labels: ['Sam', 'sam'] });
+      check('Discord-first merges prefer exact case regardless of row or arrival order',
+        paired.labeled.map((x) => x.index).join() === '1,0' && paired.directory.every((e) => e.displayName === e.vdoLabel) &&
+        loneCase.directory[0].vdoLabel === 'sam' && loneCase.appended[0]?.vdoLabel === 'Sam');
+      const keepPending = D.autoPopulate({ directory: [voiceFirst('Zed', '21'), ...oldA], labels: ['Alpha', 'Zed'] });
+      check('The cap protects a Discord-first entry waiting to take a label later in the same pass',
+        keepPending.evicted.join() === '1' && keepPending.labeled[0]?.index === 0 && keepPending.directory[0].vdoLabel === 'Zed' &&
+        keepPending.directory[0].discordUserId === '21' && keepPending.appended.length === 1);
+      const vdoCase = D.autoPopulate({ labels: ['Sam', 'sam'], users: { 21: { username: 'sam' }, 22: { username: 'Sam' } } });
+      check('VDO-first merges also prefer the exact case of an auto row',
+        vdoCase.directory.map((e) => e.discordUserId).join() === '22,21');
       const casper = D.autoPopulate({ directory: [{ vdoLabel: '', discordUserId: '', displayName: 'Casper', socials: [], auto: true }].concat(oldA), ignored: [], labels: ['NEW'], users: { '300000000000000007': { username: 'Casper' } } });
       check('GRN-35: an auto entry whose Discord namesake is in the room counts as live: the entry behind it is the one that stays and the next idle one is evicted, so the guest is not dropped and then re-created as a twin',
         casper.evicted.join() === '1' && casper.directory.filter((e) => e.displayName === 'Casper').length === 1 && casper.directory[0].displayName === 'Casper' && casper.directory[0].discordUserId === '300000000000000007', JSON.stringify({ ev: casper.evicted, first: casper.directory[0] }));
@@ -1184,6 +1216,15 @@ async function main() {
       check('TRIPWIRE: the guest-identity block (canon, fold, findByLabel, findByUserId) is identical in directory-core.js and nameplate-shared.js',
         !!idBlock(dirCoreSrc) && idBlock(dirCoreSrc) === idBlock(npSrc), String((idBlock(dirCoreSrc) || '').length) + ' / ' + String((idBlock(npSrc) || '').length));
       const labelsV = ['Guest_One', 'Guest One', 'GUEST  ONE', 'Tom &amp;amp; Jerry', 'Tom & Jerry', 'Al\u200Bpha', 'Alpha', 'alpha', 'ALPHA', 'Cafe\u0301', 'Caf\u00E9', '', '  ', '<b>', '&lt;b&gt;', '\u2800', 'x'.repeat(500), '\u3164', '\u0130'.repeat(300), null, 7];
+      const padded = 'Alpha' + '_'.repeat(400) + 'Other';
+      labelsV.push(padded);
+      check('C29: a long prefix cannot borrow a curated name or match another long suffix',
+        [D, NP].every((api) => {
+          const short = { vdoLabel: 'Alpha', displayName: 'Short' };
+          const long = { vdoLabel: padded, displayName: 'Long' };
+          return !api.findByLabel([short], padded) && !api.findByLabel([long], padded + '2') &&
+            api.findByLabel([short, long], padded) === long;
+        }));
       const dirV = [{ vdoLabel: '\u3164', displayName: 'blank' },{ vdoLabel: 'Guest One', discordUserId: '111', displayName: 'a', auto: true }, { vdoLabel: 'guest one', discordUserId: '111', displayName: 'b', auto: false },
         { vdoLabel: 'Tom & Jerry', displayName: 'tj' }, { vdoLabel: 'alpha', displayName: 'lo', auto: true }, { vdoLabel: 'Alpha', displayName: 'Cap' }, { vdoLabel: 'Caf\u00E9', displayName: 'c' },
         { vdoLabel: '<b>', displayName: 'tag' }, null, 7, { displayName: 'no label' }];
@@ -1336,6 +1377,9 @@ async function main() {
       check('sanitizeViewFlags: "?" and "#" cannot smuggle a flag in, and a missing leading "&" is fine',
         san('&solo#&js=x').flags === '&solo' && san('&solo#&js=x').dropped.includes('#…') && san('&solo?js=x&cleanish').flags === '&solo&cleanish' && san('solo&cleanish').flags === '&solo&cleanish'
         && san('&a b=c&d=e').flags === '&d=e' && san('&x=a b').flags === '&x=a%20b' && san('').flags === '' && san(null).flags === '');
+      check('C25: raw plus means space, encoded punctuation stays literal and a query delimiter cannot inject a denied key',
+        san('&x=a+b%2Bc%3Fd%26e?js=x').flags === '&x=a%20b%2Bc%3Fd%26e' &&
+        san(san('&x=a+b%2Bc').flags).flags === '&x=a%20b%2Bc');
       check('ensureSolo: added unless solo or scene is already there (exact case, as vdo.ninja reads it)',
         U.ensureSolo('') === '&solo' && U.ensureSolo('&cleanish') === '&cleanish&solo' && U.ensureSolo('&scene=1') === '&scene=1' && U.ensureSolo('&solo&x') === '&solo&x'
         && U.ensureSolo('&Solo&x') === '&Solo&x&solo' && U.ensureSolo('&SCENE') === '&SCENE&solo'); // vdo.ninja's own checks are case-sensitive

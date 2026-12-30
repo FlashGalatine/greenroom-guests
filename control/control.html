@@ -114,7 +114,7 @@
   #roleName { flex: 1 1 15ch; min-width: 0; max-width: 30ch; }
   #roleReconnectSeconds { width: 5.5em; }
   #roleStatus, #roleReconnectHint, #roleReconnectError { margin-bottom: 6px; }
-  #roleWait { overflow-wrap: anywhere; }
+  #roleWait { overflow-wrap: anywhere; white-space: pre-line; }
   #roleClear:disabled, .role-release:disabled { color: var(--dim); opacity: .55; cursor: default; }
 
   /* Guest directory (nameplates) — collapsed summary rows + search/filter bar */
@@ -322,10 +322,10 @@
       <span id="vdoInvPwNote" class="warn" hidden></span>
       <label title="Each guest is asked for a display name when they open the link (a bare &amp;label). A guest who cancels the prompt joins without a label and cannot be bound to a slot."><input type="checkbox" id="vdoInvAskName" /> ask each guest for a name</label>
       <label>label <input type="text" id="vdoInvLabel" placeholder="&amp;label=" title="One guest's label (it wins over the name prompt). It must differ for every guest: make a new link for each guest." /></label>
-      <label>push id <input type="text" id="vdoInvPush" placeholder="&amp;push=" title="One guest's stream (push) ID. It must differ for every guest; vdo.ninja refuses an ID that is already in use. A slot's 'pin' button pins it to the guest's push ID." /></label>
+      <label>push id <input type="text" id="vdoInvPush" placeholder="&amp;push=" title="One guest's stream (push) ID. It must differ for every guest; vdo.ninja refuses an ID that is already in use. A slot's 'pin' button pins it to the guest's push ID. Leave this blank and the ID may change on rejoin. Use new guest link for a reusable pin." /></label>
       <button id="btnVdoInviteNew" type="button" title="Fill in a unique label and a random push ID for one more guest">new guest link</button>
       <span id="vdoInvLabelWarn" class="warn" hidden>No label: guests from this link can't be bound to a slot.</span>
-      <span id="vdoInvLegacy" class="warn" hidden>These boxes were saved by an older page, where they only stopped the guest from watching others. New links now stop the guest SENDING video or audio. Untick them if that is not what you want.</span>
+      <span id="vdoInvLegacy" class="warn" hidden>These options stop the guest sending video or audio. Earlier versions only stopped the guest watching or hearing others. Check the link before sharing.</span>
       <label>video bitrate <input type="text" id="vdoInvVideoBitrate" placeholder="kbps" inputmode="numeric" title="Caps what the guest sends (&amp;outboundvideobitrate)" /></label>
       <label>quality
         <select id="vdoInvQuality"><option value="">default</option><option value="0">0 max</option>
@@ -345,6 +345,7 @@
     <div class="linkrow">
       <textarea id="vdoInviteLink" readonly rows="2" placeholder="guest invite link"></textarea>
       <span class="btns">
+        <span id="inviteLocal" role="status" class="vdo-unsaved-note" hidden>Local link only. Sync can restore the saved guest.</span>
         <span id="vdoInviteNote" class="vdo-unsaved-note" hidden>unsaved: press Save</span>
         <button id="btnVdoInviteCopy">Copy</button>
         <a id="btnVdoInviteOpen" class="btn-open" href="#" target="_blank" rel="noreferrer">Open</a>
@@ -637,7 +638,7 @@
   // update that makes the saved value equal the text drops it (recomputeDirty), and Save and Import clear it. So does the FIRST saved
   // config to arrive, except for the field being typed in at that moment (handle()).
   const dirty = new Set();
-  let slotsDeferred = false; // a slots render held back because a Discord ID is being typed; it runs when the field is left
+  let slotsDeferred = false; // a slots render held back while typing or choosing a guest, it runs when the field is left
   // A held-back redraw never runs between a mouse press and its release: it would replace the element under the pointer and lose the click.
   let pointerDown = false;
   document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
@@ -709,7 +710,6 @@
       extra: GRDir.extraFields(v, TOP_KEYS), // unknown top-level fields pass through (never rev/writer)
     };
     if (wasDesignated !== isDesignated()) GRRoleSession.handoff(directorLoop.sess);
-    legacyNoAV = !!(v.invite && typeof v.invite === 'object' && !('askName' in v.invite) && (v.invite.noVideo || v.invite.noAudio));
     return true;
   }
 
@@ -1115,7 +1115,7 @@
       // Beside a designated director-min the stream IDs are its to resolve: this page shows and sends the ones Streamer.bot holds
       // (its own resolution only drives the "not correcting" warning), so an edit never carries a view that is a poll behind (GRN-04).
       else if (!isDesignated()) streamID = String(s.streamID || '');
-      else if (hasRoster) streamID = VdoParse.resolveStream(roster, s.label, s.streamID, String(s.pushID || ''), directorLoop.sess, nowMs, window.__VDO_SETTLE_MS || VdoParse.SETTLE_MS);
+      else if (hasRoster) streamID = VdoParse.resolveStream(roster, s.label, s.streamID, String(s.pushID || ''), directorLoop.sess, nowMs, window.__VDO_SETTLE_MS || VdoParse.SETTLE_MS, i + 1);
       else streamID = String(s.streamID || '');
       s.streamID = streamID;
       return Object.assign({
@@ -1242,7 +1242,7 @@
     if (!isDesignated() && synced && hasRoster && cfg.enabled && cfg.room) {
       const nowMs = Date.now();
       const settle = window.__VDO_SETTLE_MS || VdoParse.SETTLE_MS;
-      const differs = cfg.slots.some((s) => s.label && VdoParse.resolveStream(roster, s.label, s.streamID, String(s.pushID || ''), directorLoop.sess, nowMs, settle) !== String(s.streamID || ''))
+      const differs = cfg.slots.some((s, i) => s.label && VdoParse.resolveStream(roster, s.label, s.streamID, String(s.pushID || ''), directorLoop.sess, nowMs, settle, i + 1) !== String(s.streamID || ''))
         || (cfg.roleSlots.length && JSON.stringify(cfg.roleSlots) !== JSON.stringify(GRRoles.reconcile(
           { ...cfg, directory: sanitizeDirectory(cfg.directory) }, roster, directorLoop.sess.rolePreview ||= {}, nowMs)));
       if (!differs) disagreeSince = 0;
@@ -1326,7 +1326,6 @@
 
   // The flags box: what the overlay ignores in the saved flags (script, style, room-identity flags), or what Save just removed.
   let flagsNote = '';
-  let legacyNoAV = false; // the saved invite predates askName and has no video / no audio ticked (their meaning changed)
   // The room name vdo.ninja will actually join, from what is typed (display only: cfg.room and every URL keep the room as typed).
   function renderRoomName() {
     const r = GRVdoUrl.vdoRoomName(els.room.value);
@@ -1374,10 +1373,25 @@
     const dupes = VdoParse.duplicateLabels(roster); // labels more than one live stream is using
     const sig = JSON.stringify({ slots: cfg.slots, live, dusers: discordUsersSig(), dupes: [...dupes], pinOk: cfg.slots.map(guestReported) });
     if (!force && sig === slotsSig && els.slots.childElementCount) return;
-    // Only a Discord ID being typed holds the redraw back (it would eat the text); the redraw runs when the field is left (GRN-87).
-    // Selects and buttons never freeze the panel: a guest who joins must show up in the pickers.
+    // Replacing a focused select closes its native picker. Append new
+    // choices in place, then reconcile removals and the full panel on blur.
     const ae = document.activeElement;
-    if (ae && ae.classList && ae.classList.contains('vdo-discord-id') && els.slots.contains(ae)) { slotsDeferred = true; return; }
+    if (ae && els.slots.contains(ae) && (ae.tagName === 'SELECT' || ae.classList.contains('vdo-discord-id'))) {
+      slotsDeferred = true;
+      if (ae.tagName === 'SELECT') {
+        const existing = new Set(Array.from(ae.options, (o) => o.value));
+        if (ae.classList.contains('vdo-label-sel')) {
+          const twins = twinCounts(live);
+          for (const label of live) if (!existing.has(label)) ae.add(new Option(
+            showInvisible(label) + ' • live' + twinNote(twins, label), label));
+        } else if (ae.classList.contains('vdo-discord-pick')) {
+          for (const [uid, user] of Object.entries(discord?.users || {})) {
+            if (!existing.has(uid)) ae.add(new Option(user?.username || uid, uid));
+          }
+        }
+      }
+      return;
+    }
     slotsDeferred = false;
     slotsSig = sig;
     let keep = null; // the control that has focus is found again after the redraw
@@ -1518,7 +1532,7 @@
       if (again && typeof again.focus === 'function') again.focus();
     }
   }
-  // Leaving a Discord ID field runs the redraw that was held back. A short delay lets the click that took the focus finish first.
+  // Leaving a Discord ID field or picker runs the redraw that was held back. A short delay lets the click that took the focus finish first.
   const SLOTS_FLUSH_MS = 150;
   let slotsFlushTimer = null;
   els.slots.addEventListener('focusout', (e) => {
@@ -1632,20 +1646,19 @@
     } catch { setCfgStatus('This browser could not read the old drafts.'); }
   });
 
-  // Drafts (isDraft entries) are the page's own work in progress: they survive another writer's state and a reload (localStorage,
-  // never the wire). A draft whose key the adopted book holds is dropped only when that key is NEW to the book (another page, or
-  // auto-add, made the entry for the same guest: the draft is absorbed, and gives its name and socials to that entry while it is
-  // still a placeholder). If another entry already held the key before the adoption, the draft is a duplicate-key draft in
-  // progress and stays.
+  // Keep private drafts through reloads and foreign snapshots. Only a
+  // newly arrived, unambiguous auto placeholder can absorb an exact match.
   function reappendDrafts(drafts, oldDir) {
-    const sameKey = (a, b) => (a.vdoLabel && b.vdoLabel && a.vdoLabel === b.vdoLabel) || (a.discordUserId && b.discordUserId && a.discordUserId === b.discordUserId);
+    const sameKey = (a, b) => (a.vdoLabel && b.vdoLabel && a.vdoLabel === b.vdoLabel) ||
+      (a.discordUserId && b.discordUserId && a.discordUserId === b.discordUserId);
     for (const d of drafts) {
-      const hit = (d.vdoLabel && GRDir.findByLabel(cfg.directory, d.vdoLabel)) || (d.discordUserId && GRDir.findByUserId(cfg.directory, d.discordUserId));
-      if (hit && hit !== d && !oldDir.some((o) => o !== d && sameKey(d, o))) {
-        if (hit.auto) {
-          if (String(d.displayName ?? '').trim()) { hit.displayName = d.displayName; hit.auto = false; }
-          if ((d.socials || []).length) { hit.socials = d.socials; hit.auto = false; }
-        }
+      const hits = cfg.directory.filter((e) => sameKey(d, e));
+      const hit = hits.length === 1 ? hits[0] : null;
+      if (hit?.auto && (!d.vdoLabel || d.vdoLabel === hit.vdoLabel) &&
+          (!d.discordUserId || d.discordUserId === hit.discordUserId) &&
+          !oldDir.some((o) => o !== d && sameKey(d, o))) {
+        if (String(d.displayName ?? '').trim()) { hit.displayName = d.displayName; hit.auto = false; }
+        if ((d.socials || []).length) { hit.socials = d.socials; hit.auto = false; }
         continue;
       }
       if (!cfg.directory.includes(d)) cfg.directory.push(d);
@@ -1918,8 +1931,9 @@
       removeBtn.type = 'button';
       removeBtn.className = 'vdo-dir-remove';
       removeBtn.textContent = '×';
-      removeBtn.title = 'Remove this guest — and stop auto-adding them';
-      removeBtn.setAttribute('aria-label', `Remove ${who}`);
+      const draft = isDraft(entry);
+      removeBtn.title = draft ? 'Discard this local draft' : 'Remove this guest — and stop auto-adding them';
+      removeBtn.setAttribute('aria-label', draft ? `Discard draft for ${who}` : `Remove ${who}`);
       head.appendChild(removeBtn);
 
       // The detail fields are always in the DOM (CSS hides them while collapsed), so a change always reads every field of its row.
@@ -1996,6 +2010,10 @@
           field('role pin', pin));
       }
       body.append(socialsField);
+      if (draft && ((entry.vdoLabel && labelCount.get(GRDir.canon(entry.vdoLabel)) > 1) ||
+          (entry.discordUserId && idCount.get(entry.discordUserId) > 1))) {
+        body.append(noteEl('This draft shares a label or Discord ID. Change it, finish a separate guest, or use × to discard only this draft.', 'draft-conflict hint'));
+      }
 
       row.append(head, body);
       els.directory.appendChild(row);
@@ -2065,6 +2083,7 @@
     const nameEl = row.querySelector('input.vdo-dir-display');
     row.querySelectorAll('.dir-hint').forEach((h) => h.remove());
     dirHints.delete(e[LID]);
+    const wasDraft = isDraft(e);
     let touched = false;
     if (raw.name !== b.name) {
       if (!raw.name.trim() && b.name.trim()) { // decision 12 (A): only × removes an entry; an emptied name comes back
@@ -2081,7 +2100,7 @@
     if (raw.label !== b.label) {
       const next = raw.label.trim();
       if (b.label.trim() && !next) {
-        ignoreKeys(GRDir.labelKey(b.label));
+        if (!wasDraft) ignoreKeys(GRDir.labelKey(b.label));
         // Unlinking a camera also removes its automatic placement grant.
         delete e.role;
         delete e.broadcastRole;
@@ -2095,7 +2114,7 @@
     }
     if (raw.disc !== b.disc) {
       const next = raw.disc.replace(/\D/g, '');
-      if (b.disc && !next) ignoreKeys(GRDir.userKey(b.disc));
+      if (!wasDraft && b.disc && !next) ignoreKeys(GRDir.userKey(b.disc));
       e.discordUserId = next;
       b.disc = next;
       row.querySelector('input.vdo-dir-discord-id').value = next;
@@ -2314,15 +2333,20 @@
     const entry = rowTarget(row);
     if (!entry) { dirSig = ''; btn.blur(); renderDirectory(true); return; } // already gone
     const hasContent = entry.vdoLabel || entry.discordUserId || entry.displayName || (entry.socials || []).length;
-    if (hasContent && !confirm(`Remove "${entry.displayName || entry.vdoLabel || entry.discordUserId}" from the directory?\n\nThey will not be auto-added again (undo with "Un-ignore removed").`)) return;
-    ignoreKeys(entry.vdoLabel && GRDir.labelKey(entry.vdoLabel), entry.discordUserId && GRDir.userKey(entry.discordUserId));
-    addedKeys(entry).forEach((k) => autoAdded.delete(k));
+    const draft = isDraft(entry);
+    if (draft) {
+      if (hasContent && !confirm('Discard this local draft? Saved guests will stay unchanged.')) return;
+    } else {
+      if (hasContent && !confirm(`Remove "${entry.displayName || entry.vdoLabel || entry.discordUserId}" from the directory?\n\nThey will not be auto-added again (undo with "Un-ignore removed").`)) return;
+      ignoreKeys(entry.vdoLabel && GRDir.labelKey(entry.vdoLabel), entry.discordUserId && GRDir.userKey(entry.discordUserId));
+      addedKeys(entry).forEach((k) => autoAdded.delete(k));
+    }
     cfg.directory.splice(cfg.directory.indexOf(entry), 1);
     dirOpen.delete(entry[LID]);
     dirSig = '';
     btn.blur(); // the focus guard would otherwise skip the forced re-render
     renderDirectory(true);
-    operatorAction(() => assembleAndPush(false));
+    if (!draft) operatorAction(() => assembleAndPush(false));
   });
 
   els.dirSearch.addEventListener('input', () => { dirSig = ''; renderDirectory(true); });
@@ -2642,7 +2666,8 @@
     els.manageLink.value = manage;
     $('btnVdoInviteOpen').href = invite || '#';
     $('btnVdoManageOpen').href = manage || '#';
-    $('vdoInvLegacy').hidden = !(legacyNoAV && (i.noVideo || i.noAudio));
+    // An automatic save may already have filled in askName on an old invite.
+    $('vdoInvLegacy').hidden = !(i.noVideo || i.noAudio);
     const lw = $('vdoInvLabelWarn');
     lw.hidden = !!(i.label || i.askName);
     const needsPw = GRVdoUrl.effectivePassword(cfg.password) && (i.passwordMode === 'none' || (i.passwordMode === 'hash' && !(window.crypto && crypto.subtle)));
@@ -2678,6 +2703,7 @@
   // A box marked as rejected keeps the text the operator typed (and its mark) when the builder is redrawn; the link already leaves it out.
   const setNumBox = (el, v) => { if (!el.classList.contains('bad')) setIfNotFocused(el, v ?? ''); };
   function renderInvite() {
+    $('inviteLocal').hidden = true;
     const i = cfg.invite || {};
     if (document.activeElement !== inv.passwordMode) inv.passwordMode.value = i.passwordMode || 'hash';
     setCheck(inv.askName, i.askName !== false);
@@ -2699,7 +2725,6 @@
   const invOpts = document.querySelector('.vdo-invite-opts');
   invOpts.addEventListener('input', rebuildLinks);
   invOpts.addEventListener('change', (e) => {
-    if (e && (e.target === inv.noVideo || e.target === inv.noAudio)) legacyNoAV = false; // the operator has seen and decided
     // Merge over the current invite: the builder only knows its own fields, and a newer
     // page's extra invite fields must ride through a change to one of them.
     const changes = inviteFromDom();
@@ -2724,6 +2749,7 @@
     let ok = false;
     try { await navigator.clipboard.writeText(text); ok = true; } catch { /* fall back to the old copy command below */ }
     if (!ok) {
+      if (textarea && textarea.value !== text) return false; // the operator is already on to another link
       const ta = textarea || document.createElement('textarea');
       if (!textarea) { ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); }
       try { ta.select(); ok = document.execCommand('copy') === true; } catch { ok = false; }
@@ -2897,29 +2923,21 @@
       });
       $('roleSlots').replaceChildren(...rows);
     }
-    const waiting = [];
-    if (hasRoster && cfg.enabled && cfg.roleSlots.length) {
-      const assigned = new Set(cfg.roleSlots.map((s) => s.label));
-      const manual = cfg.slots.filter((s) => s.mode !== 'discord');
-      for (const e of cfg.directory) {
-        const role = GRRoles.effective(e);
-        if (!role || !e.vdoLabel || assigned.has(e.vdoLabel) || isDraft(e)) continue;
-        const matches = roster.filter((g) => g.label === e.vdoLabel);
-        if (!matches.length) {
-          if (roster.some((g) => GRDir.fold(g.label) === GRDir.fold(e.vdoLabel))) {
-            waiting.push(e.displayName + ' (pick the exact VDO label)');
-          }
-          continue;
-        }
-        if (manual.some((s) => s.label === e.vdoLabel)) continue;
-        const reason = cfg.directory.some((other) => other !== e && other.vdoLabel === e.vdoLabel) ? 'shared directory label'
-          : e.rolePushID && !matches.some((g) => g.streamID === e.rolePushID) ? 'pin mismatch'
-          : matches.length > 1 && !e.rolePushID ? 'shared VDO label'
-          : !cfg.roleSlots.some((s) => s.role === role) ? 'no ' + role + ' slot' : role;
-        waiting.push(e.displayName + ' (' + reason + ')');
+    let wait = '';
+    if (profile.fresh && hasRoster && cfg.enabled && cfg.room && cfg.roleSlots.length) {
+      const order = isDesignated() && synced && !schemaTooNew ? directorLoop.sess.roles : null;
+      const { ordered, rows } = GRRoles.waiting({ ...cfg, directory: sanitizeDirectory(cfg.directory) }, roster, order, GRDir.fold);
+      const eligible = [], blocked = [];
+      for (const row of rows) {
+        const guest = row.name === row.label ? row.name : row.name + ' [' + showInvisible(row.label) + ']';
+        if (row.reason) blocked.push(guest + ' (' + row.reason + ')');
+        else eligible.push((row.position ? row.position + '. ' : '') + guest + ' (' + row.role + ')');
       }
+      const parts = [];
+      if (eligible.length) parts.push((ordered ? 'Waiting by role · ' : 'Local guests (unordered) · ') + eligible.join(', '));
+      if (blocked.length) parts.push('Blocked · ' + blocked.join(', '));
+      wait = parts.join('\n');
     }
-    const wait = waiting.length ? 'Waiting · ' + waiting.join(', ') : '';
     if ($('roleWait').textContent !== wait) $('roleWait').textContent = wait;
   }
   $('roleAdd').addEventListener('click', () => {
@@ -2950,15 +2968,19 @@
     btn.addEventListener('click', () => copyText(nameplateSourceUrl(btn.dataset.npSlot), btn));
   });
   // The label and push ID belong to ONE guest: after a successful Copy both are emptied, so the next link starts blank.
-  $('btnVdoInviteCopy').addEventListener('click', () => copyToClipboard(els.inviteLink, $('btnVdoInviteCopy')).then((ok) => {
-    if (!ok) return;
+  $('btnVdoInviteCopy').addEventListener('click', async () => {
+    const session = profile.session, copied = els.inviteLink.value;
+    const ok = await copyToClipboard(els.inviteLink, $('btnVdoInviteCopy'));
+    if (!ok || session !== profile.session || copied !== els.inviteLink.value) return;
     inv.label.value = ''; inv.push.value = '';
     commitInviteQuiet();
-  }));
+  });
   // Updates the builder and the links, and saves the invite quietly when that is safe: copying a link never asks anything.
   function commitInviteQuiet() {
     rebuildLinks();
-    if (!synced || schemaTooNew) return;
+    const local = !synced || schemaTooNew || !profile.fresh;
+    $('inviteLocal').hidden = !local;
+    if (local) return;
     cfg.invite = Object.assign({}, cfg.invite, inviteFromDom());
     assembleAndPush(false);
   }

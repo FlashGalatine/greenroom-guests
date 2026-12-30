@@ -94,12 +94,13 @@
   // A label is normalised ONLY into a key; the raw label stays the slot key and is what is stored. canon() decodes vdo.ninja's HTML
   // escaping (it escapes twice: "Tom &amp;amp; Jerry"), reads '_' as a space, applies NFC, drops invisible characters (zero-width
   // joiners and spaces, the soft hyphen, ...) and collapses whitespace; it repeats until the text is stable (at most 10 passes, on
-  // the first 400 characters), so canon(canon(x)) === canon(x). fold() also folds case, and canonises once more afterwards: a
+  // labels up to 400 UTF-16 code units). Longer labels use only their complete raw text. fold() also folds case, and canonises once more afterwards: a
   // lower-cased text can be longer (U+0130 becomes two characters) and so fold(fold(x)) === fold(x) as well. Two labels are
   // "exactly equal" when their canons are equal. A label made only of invisible characters has an empty canon: it matches an entry
   // whose label is the same raw text, and nothing else.
   function decodeHtml(s) {
-    let t = String(s ?? '').slice(0, 400);
+    let t = String(s ?? '');
+    if (t.length > 400) return t;
     for (let i = 0; i < 10; i++) {
       const d = t.replace(/&(lt|gt|quot|#39|#x27|apos);/gi, (m, n) => ({ lt: '<', gt: '>', quot: '"', '#39': "'", '#x27': "'", apos: "'" }[n.toLowerCase()])).replace(/&amp;/gi, '&');
       if (d === t) break;
@@ -108,7 +109,8 @@
     return t;
   }
   function canon(s) {
-    let t = String(s ?? '').slice(0, 400);
+    let t = String(s ?? '');
+    if (t.length > 400) return t; // an unexamined suffix can never claim a shorter label
     for (let i = 0; i < 10; i++) {
       const d = decodeHtml(t).replace(/_/g, ' ').normalize('NFC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/g, ' ').trim();
       if (d === t) break;
@@ -116,20 +118,23 @@
     }
     return t;
   }
-  function fold(s) { return canon(canon(s).toLowerCase()); }
+  function fold(s) {
+    const c = canon(s);
+    return c.length > 400 ? c : canon(c.toLowerCase());
+  }
   // Does the label draw anything? (U+2800, the Braille blank, is not whitespace but shows nothing.)
-  function hasGlyph(s) { return /[^\s⠀ㅤᅟᅠ]/u.test(canon(s)); }
+  function hasGlyph(s) { return /[^\s_\p{Default_Ignorable_Code_Point}⠀ㅤᅟᅠ]/u.test(canon(s)); }
 
   // Which directory entry stands for this live label? Collect every entry whose key matches, then prefer an exact-case match (equal
   // canon), then a curated entry over an auto one, then the first in array order.
   function findByLabel(dir, label) {
     const c = canon(label);
-    if (!c) {
-      const raw = String(label ?? '').trim();
+    if (!c || c.length > 400) {
+      const raw = c || String(label ?? '').trim();
       if (!raw) return null;
       let same = null;
       for (const e of Array.isArray(dir) ? dir : []) {
-        if (!e || !e.vdoLabel || String(e.vdoLabel).trim() !== raw) continue;
+        if (!e || !e.vdoLabel || (c ? String(e.vdoLabel) : String(e.vdoLabel).trim()) !== raw) continue;
         if (!same || (same.auto && !e.auto)) same = e;
       }
       return same;
@@ -140,7 +145,7 @@
     for (const e of Array.isArray(dir) ? dir : []) {
       if (!e || !e.vdoLabel) continue;
       const ec = canon(e.vdoLabel);
-      if (fold(ec) !== f) continue;
+      if (ec.length > 400 || fold(ec) !== f) continue;
       const rank = (ec === c ? 0 : 2) + (e.auto ? 1 : 0);
       if (rank < hitRank) { hit = e; hitRank = rank; }
     }
@@ -160,7 +165,7 @@
   }
   // </guest-identity>
 
-  const labelKey = (label) => 'vdo:' + fold(label); // the ignore key: case does not matter
+  const labelKey = (label) => 'vdo:' + fold(label); // normal keys ignore case, long labels keep their full text
   // The per-session "already auto-added" key keeps case: labels that differ only in case are separate guests, and adding one must not skip the other.
   const labelExactKey = (label) => 'vdo:' + canon(label);
   const userKey = (id) => 'discord:' + String(id ?? '').replace(/\D/g, '');
@@ -169,6 +174,17 @@
   // also tests the ignore list with the live label mapped this way, or an x on such a guest would never stick (C5). Used for that test
   // only: canon, fold, the session skip keys and nameplate matching keep the lone surrogate.
   const wellFormed = (s) => String(s ?? '').replace(/\p{Cs}/gu, '\uFFFD');
+
+  // Older docks shortened keys twice, sometimes between the halves of an emoji.
+  // Honour those dismissals only for auto-add. Never use a prefix to identify a guest.
+  function dismissed(ignored, label) {
+    if (!ignored.size) return false;
+    const stored = wellFormed(label);
+    if (ignored.has(labelKey(label)) || ignored.has(labelKey(stored))) return true;
+    const lower = canon(stored.slice(0, 400)).toLowerCase();
+    return (stored.length > 400 || lower.length > 400) &&
+      ignored.has('vdo:' + wellFormed(canon(lower.slice(0, 400))));
+  }
 
   // Textarea grammar — one social per line: "platform handle", split on the FIRST
   // whitespace (a space, tab or NBSP; the handle may itself contain spaces). Control-page only; the wire
@@ -270,6 +286,7 @@
       if (n && !isDateShaped(n)) liveNames.add(fold(n));
     }
     const isLive = (e) => (e.vdoLabel && foldCount.has(fold(e.vdoLabel))) || (e.discordUserId && liveUsers.has(digits(e.discordUserId)))
+      || (e.auto && !e.vdoLabel && foldCount.has(fold(e.displayName))) // pending Discord-first merge
       || (!e.discordUserId && (liveNames.has(fold(e.displayName)) || (e.vdoLabel && liveNames.has(fold(e.vdoLabel)))));
     const isBound = (e) => (e.vdoLabel && boundLabels.has(fold(e.vdoLabel))) || (e.discordUserId && boundUsers.has(digits(e.discordUserId)));
     // Room for one more auto entry? At AUTO_MAX placeholders, drop the first placeholder that is not in the room and not in a slot; else
@@ -288,12 +305,17 @@
     for (const label of labels) {
       const key = labelKey(label);
       const c = canon(label);
-      if (!hasGlyph(label) || isDateShaped(label) || ignored.has(key) || ignored.has(wellFormed(labelKey(wellFormed(label)))) || skip.has(labelExactKey(label))) continue;
+      if (!hasGlyph(label) || isDateShaped(label) || dismissed(ignored, label) || skip.has(labelExactKey(label))) continue;
       if (dir.some((e) => e && e.vdoLabel && canon(e.vdoLabel) === c)) continue; // an entry already has exactly this label
       // matched ignoring case, and no other live label collides with it by case: the same guest
       if (foldCount.get(fold(label)) === 1 && dir.some((e) => e && e.vdoLabel && fold(e.vdoLabel) === fold(label))) continue;
       // the guest came into the voice channel first: their auto entry takes the label (never a curated one)
-      const mi = dir.findIndex((e) => e && !e.vdoLabel && e.auto && fold(e.displayName) === fold(label));
+      // Keep a voice row for its exact spelling when two labels differ only by case.
+      const canTake = (e) => e && !e.vdoLabel && e.auto;
+      let mi = dir.findIndex((e) => canTake(e) && canon(e.displayName) === c);
+      if (mi < 0 && foldCount.get(fold(label)) === 1) {
+        mi = dir.findIndex((e) => canTake(e) && fold(e.displayName) === fold(label));
+      }
       if (mi >= 0) {
         if (orig[mi] >= 0) { dir[mi] = Object.assign({}, dir[mi], { vdoLabel: label }); labeled.push({ index: orig[mi], label }); } else dir[mi].vdoLabel = label;
         changed = true;
@@ -323,7 +345,9 @@
       const nameKey = fold(username);
       const nameHits = nameKey ? dir.map((e, k) => (e && !e.discordUserId && (fold(e.displayName) === nameKey || fold(e.vdoLabel) === nameKey) ? k : -1)).filter((k) => k >= 0) : [];
       if (nameHits.length) {
-        const idx = nameHits.find((k) => dir[k].auto);
+        const exact = canon(username);
+        const idx = nameHits.find((k) => dir[k].auto && (canon(dir[k].displayName) === exact || canon(dir[k].vdoLabel) === exact))
+          ?? nameHits.find((k) => dir[k].auto);
         if (idx !== undefined) {
           const e = dir[idx];
           if (orig[idx] >= 0) { dir[idx] = Object.assign({}, e, { discordUserId: id }); linked.push({ index: orig[idx], id, username, name: e.displayName }); } else e.discordUserId = id;
