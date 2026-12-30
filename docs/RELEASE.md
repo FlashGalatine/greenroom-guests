@@ -9,9 +9,11 @@ is for a spare. Keep its full commit ID with the test report.
 
 For role URLs, the minimum supported set is the first release containing
 [the role check](../control/role-readers.js), its matching dock, director,
-camera, standalone plate and shared reader. Use the archive and commit from
-that release together. The dock checks all three served overlay files whenever
-you copy a role address. Open it on loopback so Web Crypto is available.
+camera, standalone plate, shared reader, Streamer.bot client and VDO URL
+helper. Use the archive and commit from that release together. Whenever you
+copy a role address the dock checks both pages and all three scripts
+(`nameplate-shared.js`, `panel-client-sb.js` and `vdo-url.js`). Open the
+dock on loopback so Web Crypto is available.
 A missing, old or mixed set stops the copy. Check the maps and reload all the
 pages before retrying. Existing OBS URLs, custom integrations and cached
 pages still need a manual refresh.

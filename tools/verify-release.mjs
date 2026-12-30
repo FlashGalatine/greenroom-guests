@@ -42,8 +42,21 @@ export async function verifyRelease({ check, root, scratch, httpPort, wsPort }) 
   check('GRN-252: one stale lock entry prevents a release', await refused(() => readVersion(app), /version/i));
 
   await assertReaders(root);
-  const files = fileHashes(root, ['overlay/vdoninja-guest.html', 'overlay/nameplate.html',
-    'overlay/nameplate-shared.js', 'control/control.html', 'control/role-readers.js']);
+  const pages = ['vdoninja-guest.html', 'nameplate.html'];
+  const dependencies = new Set(pages);
+  for (const page of pages) {
+    const html = readFileSync(join(root, 'overlay', page), 'utf8');
+    for (const m of html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)) dependencies.add(m[1]);
+  }
+  const { pins, fingerprint } = globalThis.GRRoleReaders;
+  check('GRN-252: role copy pins both reader pages and every script they load',
+    [...dependencies].every((file) => Object.hasOwn(pins, file)) && dependencies.size === Object.keys(pins).length);
+  const plate = readFileSync(join(root, 'overlay/nameplate.html'), 'utf8');
+  check('GRN-252: a local nameplate theme can change without altering the reader pin',
+    await fingerprint('nameplate.html', plate.replace('<style>', '<style>/* theme */')) === pins['nameplate.html']);
+  const overlays = Array.from(dependencies, (file) => 'overlay/' + file);
+  const files = fileHashes(root, [...overlays,
+    'control/control.html', 'control/role-readers.js']);
   await checkServed(files, httpPort, wsPort);
   check('GRN-253: a mixed served map fails the same check that accepts matching reader files',
     await refused(() => checkServed({ ...files, 'overlay/nameplate.html': 'wrong' }, httpPort, wsPort), /nameplate.html/));

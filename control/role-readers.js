@@ -6,7 +6,9 @@
   const pins = Object.freeze({
     'vdoninja-guest.html': '485a2f925b8553e93cff7b9c41ff6a7bf7af558ac859e2df6b23cd21da63f242',
     'nameplate.html': '1e2be9509eaf0c1c3dc88b9abf939cf839559bfb712406efed8e86536f41cb21',
-    'nameplate-shared.js': '0e1a8b73624bd7c899cce23075560115f7fb5f54b2b9e16b9a1eb0866d6873c9',
+    'nameplate-shared.js': 'f9b20099c17511f03d13d10690ccb4f0c84707f42b3ee208955bfe43a3fd4c0a',
+    'panel-client-sb.js': '73a7977e81f319e7a666b53be1097a2eeede03e00adf636a57fa0255ecc13bbb',
+    'vdo-url.js': 'dcc99911c46c5d99ff5d3d55ef9376ed19e6e0b0ede43d429820ac1838b29614',
   });
 
   async function fingerprint(file, source) {

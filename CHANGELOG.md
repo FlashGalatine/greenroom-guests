@@ -11,8 +11,9 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
 
 ## [Unreleased]
 
-- The dock checks the served camera, standalone nameplate and shared reader
-  before copying a role URL. The tagged v1.0.114 viewer could show numbered
+- The dock checks the served camera and standalone nameplate with their
+  shared reader, Streamer.bot client and VDO URL helper before copying a
+  role URL. The tagged v1.0.114 viewer could show numbered
   slot 1 for every role. Refresh the entire set before using role addresses.
 - The [release guide](docs/RELEASE.md) covers commit-count versioning, staging
   per profile, checks on the archive, mapped files, launcher, dependencies
