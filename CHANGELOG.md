@@ -15,7 +15,8 @@ tags `v0.1.0` and `v1.0.13` were added afterwards, on those two commits.
   checks failed backup replacement and reports errors and skips separately.
   A complete C# run requires the installed `Newtonsoft.Json.dll`.
 - The mutation runner distinguishes a failing check from a broken suite.
-  Confirmation requires the same check to fail twice in the same suite.
+  Confirmation requires the same check and scenario to fail twice in the
+  same suite. Duplicate check IDs fail verification.
   The historical setup notes below now give release numbers and clarify
   the first Save, the director’s poll and the 1.0.34 backup update.
 

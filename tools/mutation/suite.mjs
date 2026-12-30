@@ -1,4 +1,4 @@
-// Run a single isolated test process. Only a printed assertion counts as a kill.
+// Run a single isolated test process. Only a structured failing check counts as a kill.
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdirSync } from 'node:fs';
@@ -39,9 +39,9 @@ function killTree(child) {
 export function runSuite(slot, script, kind, timeoutMs = TIMEOUT[kind]) {
   return new Promise((resolve) => {
     const start = Date.now();
-    let failure = '', error = '', diagnostic = '', skipped = '', last = '', passed = false, timedOut = false;
+    let assertionId, failure = '', error = '', diagnostic = '', skipped = '', last = '', passed = false, timedOut = false;
     const child = spawn(process.execPath, [script], {
-      cwd: slot.dir, env: slot.env, stdio: ['ignore', 'pipe', 'pipe'],
+      cwd: slot.dir, env: { ...slot.env, GREENROOM_MUTATION: '1' }, stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32', windowsHide: true,
     });
     const timer = setTimeout(() => { timedOut = true; killTree(child); }, timeoutMs);
@@ -56,11 +56,18 @@ export function runSuite(slot, script, kind, timeoutMs = TIMEOUT[kind]) {
         if (/^\s*SKIP\s|^verify:cs skipped/i.test(line)) skipped ||= last;
         if (pipe !== child.stdout) return;
         if (/^ALL GREEN: [1-9]\d* passed, 0 failed$/.test(line)) passed = true;
-        const match = /^  FAIL  (.+)$/.exec(line);
-        if (match && !failure && !error) {
-          failure = match[1].split(' — ')[0];
-          killTree(child);
-        }
+        if (failure || error) return;
+        if (/^  FAIL  /.test(line)) error = 'Failure without assertion ID';
+        if (!line.startsWith('  ASSERTION  ')) return;
+        try {
+          const id = JSON.parse(line.slice('  ASSERTION  '.length));
+          if (!Array.isArray(id) || id.length !== 2 || !id.every((s) => typeof s === 'string') || !id[0].trim()) {
+            throw new Error('Invalid assertion ID');
+          }
+          assertionId = JSON.stringify(id);
+          failure = id[0];
+        } catch { error = 'Malformed assertion ID'; }
+        killTree(child);
       });
     }
     child.once('close', (code, signal) => {
@@ -68,7 +75,7 @@ export function runSuite(slot, script, kind, timeoutMs = TIMEOUT[kind]) {
       const record = { by: kind, fails: [], ms: Date.now() - start };
       if (timedOut) return resolve({ ...record, status: 'TIMEOUT' });
       if (error) return resolve({ ...record, status: 'ERROR', detail: error });
-      if (failure) return resolve({ ...record, status: 'KILLED', fails: [failure], text: /^TRIPWIRE\b/.test(failure) });
+      if (failure) return resolve({ ...record, status: 'KILLED', assertionId, fails: [failure], text: /^TRIPWIRE\b/.test(failure) });
       if (code === 3 && skipped) return resolve({ ...record, status: 'SKIPPED', detail: skipped });
       if (code !== 0 || !passed || skipped) {
         return resolve({ ...record, status: 'ERROR', detail: diagnostic || last || signal || ('missing test summary, exit ' + code) });
@@ -80,7 +87,7 @@ export function runSuite(slot, script, kind, timeoutMs = TIMEOUT[kind]) {
 
 export function confirmation(first, next) {
   if (first.status !== 'KILLED') return first;
-  return next.status === 'KILLED' && first.by === next.by && first.fails[0] === next.fails[0]
+  return next.status === 'KILLED' && first.by === next.by && first.assertionId && first.assertionId === next.assertionId
     ? { ...first, confirmed: true }
-    : { ...first, status: 'FLAKY', again: next.status, detail: next.detail || next.fails[0] };
+    : { ...first, status: 'FLAKY', again: next.status, detail: next.detail || next.assertionId || next.fails[0] };
 }

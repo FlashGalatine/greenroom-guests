@@ -3981,7 +3981,7 @@ async function main() {
             await until(() => /Greenroom Discord bridge .* starting/.test(c.out) || c.code !== null, 8000);
             const timedOut = await until(() => /no Streamer\.bot Hello within/.test(c.out), 4000);
             check('[8f] GRN-06/195: no Hello means no subscription, including with mocks allowed',
-              timedOut && c.got.length === 0, c.out.slice(-200));
+              timedOut && c.got.length === 0, c.out.slice(-200), env === noMock ? 'strict' : 'mock allowed');
             c.close();
           }
           // (D) a password: the handshake, the canary, reconnect
