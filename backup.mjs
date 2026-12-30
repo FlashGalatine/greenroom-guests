@@ -9,30 +9,11 @@
 // (sidecar/discord-voice-config.json — copy that file to back those up). The live
 // voice roster (`discord.state`) is deliberately non-persisted and not snapshotted.
 //
-// Usage (your REAL Streamer.bot must be running; the development mock keeps nothing worth backing up):
-//   node backup.mjs [save [file]]    snapshot vdo.state → file (the verb is needed before a file name)
-//                                    (default backups/vdo-state-<timestamp>.json; an explicit file that
-//                                    already exists is refused unless --force)
-//   node backup.mjs restore <file>   check a snapshot, show current vs new, and — only with --yes — save the
-//                                    current state to backups/pre-restore-<timestamp>.json and push the
-//                                    snapshot back into SB (persists), then confirm Streamer.bot took it
-//   node backup.mjs list             list snapshots in backups/
-//   node backup.mjs --help           this text
-//   --url ws://host:port/            override the SB WebSocket (else SB_WS_URL /
-//                                    SB_WS_PORT, default ws://127.0.0.1:8080/)
-// If the WebSocket Server has Authentication on, the password is read from GREENROOM_SB_PASSWORD, else from the sbPassword field of
-// sidecar/discord-tokens.json (the file the bridge reads); it is never printed. The tool names the peer it reached (Streamer.bot, or the mock).
-//   --yes                            restore: really replace the saved config
-//   --force                          save: overwrite an existing file; restore: accept a raw payload that is not
-//                                    a backup envelope, and restore even when the current config cannot be read
-//                                    (then no copy of it can be saved first)
-//
-// Through npm the flags go after a `--`:  npm run backup -- --url ws://127.0.0.1:8081/
-//                                        npm run backup:restore -- backups/<file> --yes
-// (npm swallows a bare `--url`; this tool refuses to run when it sees that happen.)
-// A relative <file> is looked up from where npm was run, and a bare name also in backups/.
+// Run node backup.mjs --help for syntax. See the README for same-profile
+// restores, deliberate migrations and import of old files. Authentication
+// uses GREENROOM_SB_PASSWORD or the sidecar's sbPassword on a verified peer.
 // GREENROOM_BACKUP_DIR moves the snapshot folder (the tests use it).
-//
+
 // SECURITY: a snapshot contains your room PASSWORD (and resolved stream IDs).
 // backups/ is gitignored — treat the files as secret.
 
@@ -41,57 +22,80 @@ import './control/directory-core.js';
 import './control/role-slots.js';
 import './control/role-session.js';
 import './control/vdo-rev.js';
-import { readFile, mkdir, readdir, stat, rename, rm, open } from 'node:fs/promises';
-import { readFileSync, existsSync } from 'node:fs';
+import './control/backup-format.js';
+import { readFile, mkdir, readdir, stat, rename, rm, open, link, copyFile } from 'node:fs/promises';
+import { readFileSync, existsSync, constants } from 'node:fs';
 import { resolve, dirname, isAbsolute, basename } from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const BACKUP_DIR = process.env.GREENROOM_BACKUP_DIR ? resolve(process.env.GREENROOM_BACKUP_DIR) : resolve(__dirname, 'backups');
 const CONNECT_MS = 6000; // give up if SB isn't listening
-const REPLY_MS = 5000;   // wait for a sync replay / push rebroadcast
-const HELLO_MS = 1500;   // wait this long for Streamer.bot's Hello before carrying on without it
+const REPLY_MS = 5000;   // wait for both the action ack and its correlated result
 const DEFAULT_VIEWFLAGS = '&solo&hidescreenshare&rounded=0&tallyoff&fadein&codec=h264&cleanish'; // the control page's default view flags
 const SUPPORTED_SCHEMA = GRRev.SCHEMA_VERSION;
 
 function die(msg, code = 1) { console.error('backup: ' + msg); process.exit(code); }
 const USAGE = `usage:
-  node backup.mjs [save [file]] [--force]       snapshot vdo.state to a file (default backups/vdo-state-<time>.json)
-  node backup.mjs restore <file> [--yes] [--force]   check a snapshot, show current vs new, and with --yes restore it
-  node backup.mjs list                           list the snapshots in backups/
-  options: --url ws://host:port/   (through npm: npm run backup -- --url ws://host:port/)`;
-function usageDie(msg) { console.error('backup: ' + msg + '\n' + USAGE); process.exit(2); }
+  node backup.mjs [save [file]] [--instance NAME] [--force]
+  node backup.mjs list
+  node backup.mjs restore FILE [--instance NAME] [--without-recovery] [--yes]
+  node backup.mjs migrate FILE --from SOURCE --to DESTINATION [--yes]
+  node backup.mjs import-legacy FILE --to DESTINATION [--raw] [--yes]
 
-// ── Arguments (strict) ──────────────────────────────────────────────────────────────────────────
-const rawArgv = process.argv.slice(2);
+  Use --url ws://host:port/ to select the endpoint. With npm put flags after --.
+  The exact Hello name must match the backup or the named destination.
+  Preview first. Only --yes authorizes a write to Streamer.bot.
+  --force overwrites a local save file only. --without-recovery is limited
+  to a same-profile restore over a confirmed invalid JSON store.
+  Migration and legacy import both require a readable destination backup.
+  --raw accepts a bare vdo.state only with import-legacy.`;
+function usageDie(msg) { die(msg + '\n' + USAGE, 2); }
+
+const options = new Map();
 const positional = [];
-let URL_ARG = process.env.SB_WS_URL || `ws://127.0.0.1:${process.env.SB_WS_PORT || 8080}/`;
-let YES = false, FORCE = false;
-for (let i = 0; i < rawArgv.length; i++) {
-  const a = rawArgv[i];
-  if (a === '--help' || a === '-h' || a === 'help') { console.log(USAGE); process.exit(0); }
-  else if (a === '--yes') YES = true;
-  else if (a === '--force') FORCE = true;
-  else if (a === '--url') { const v = rawArgv[++i]; if (!v || v.startsWith('-')) usageDie('--url needs a value, e.g. --url ws://127.0.0.1:8080/'); URL_ARG = v; }
-  else if (a.startsWith('--url=')) { URL_ARG = a.slice(6); if (!URL_ARG) usageDie('--url needs a value'); }
-  else if (a.startsWith('-')) usageDie(`unknown option ${a}`);
-  else positional.push(a);
+const valued = new Set(['--url', '--instance', '--from', '--to']);
+const allowed = {
+  save: ['--url', '--instance', '--force'],
+  list: [],
+  restore: ['--url', '--instance', '--yes', '--without-recovery'],
+  migrate: ['--url', '--from', '--to', '--yes'],
+  'import-legacy': ['--url', '--to', '--raw', '--yes'],
+};
+const argv = process.argv.slice(2);
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (['--help', '-h', 'help'].includes(a)) { console.log(USAGE); process.exit(0); }
+  if (!a.startsWith('-')) { positional.push(a); continue; }
+  const eq = a.indexOf('=');
+  const key = eq === -1 ? a : a.slice(0, eq);
+  if (options.has(key)) usageDie('Repeated option ' + key);
+  if (valued.has(key)) {
+    const value = eq === -1 ? argv[++i] : a.slice(eq + 1);
+    if (!GRBackup.named(value) || (eq === -1 && value.startsWith('-'))) usageDie(key + ' needs a value.');
+    options.set(key, value);
+  } else {
+    if (eq !== -1) usageDie('Unexpected value for ' + key);
+    options.set(key, true);
+  }
 }
-// npm 7+ takes a bare `--url` for itself and exports it as npm_config_url, so the flag never reaches this script, and the URL
-// that followed it arrives as a stray word. Say what happened before the word checks below complain about it.
-if (process.env.npm_config_url !== undefined && positional[0] !== 'list') {
-  die(`npm swallowed a --url (npm_config_url=${process.env.npm_config_url}), so this run would aim at the default Streamer.bot, not that one. Put the flags after a \`--\`:\n`
-    + '  npm run backup -- --url ws://127.0.0.1:8081/\n  npm run backup:restore -- <file> --url ws://127.0.0.1:8081/ --yes', 2);
+const cmd = positional.shift() ?? 'save';
+if (cmd !== 'list' && process.env.npm_config_url !== undefined) {
+  usageDie('npm swallowed --url. Put flags after --, for example npm run backup -- --url ws://127.0.0.1:8080/');
 }
-const VERBS = new Set(['save', 'restore', 'list']);
-let cmd = 'save';
-if (positional.length && VERBS.has(positional[0])) cmd = positional.shift();
-else if (positional.length) usageDie(`"${positional[0]}" is not a command: write save, restore or list first (a file name goes after the command)`);
-if (cmd === 'list' && positional.length) usageDie('list takes no arguments');
-if (cmd === 'save' && positional.length > 1) usageDie('save takes at most one file');
-if (cmd === 'restore' && positional.length !== 1) usageDie('restore takes exactly one file: node backup.mjs restore <file> --yes');
-if (cmd === 'save' && positional[0] && /^wss?:\/\//i.test(positional[0])) usageDie(`"${positional[0]}" looks like a URL, not a file: put --url before the file or use --url=`);
+if (!Object.hasOwn(allowed, cmd)) usageDie('Choose a command first. File names go after the command.');
+for (const key of options.keys()) if (!allowed[cmd].includes(key)) usageDie(key + ' is not valid for ' + cmd + '.');
+if (cmd === 'list' && positional.length) usageDie('list takes no arguments.');
+if (cmd === 'save' && positional.length > 1) usageDie('save takes at most one file.');
+if (cmd !== 'save' && cmd !== 'list' && positional.length !== 1) usageDie(cmd + ' takes exactly one file.');
+if (/^wss?:\/\//i.test(positional[0])) usageDie('Expected a file. Put --url before the endpoint.');
+const FROM = options.get('--from'), TO = options.get('--to'), INSTANCE = options.get('--instance');
+if (cmd === 'migrate' && (!FROM || !TO || FROM === TO)) usageDie('migrate needs different --from and --to names.');
+if (cmd === 'import-legacy' && !TO) usageDie('import-legacy requires --to.');
+if (cmd !== 'list' && process.env.npm_config_instance !== undefined) usageDie('npm swallowed --instance. Put flags after --.');
+const URL_ARG = options.get('--url') || process.env.SB_WS_URL || `ws://127.0.0.1:${process.env.SB_WS_PORT || 8080}/`;
+const YES = options.has('--yes'), FORCE = options.has('--force');
 
 // ── Helpers ─────────────────────────────────────────────────────────────────────────────────────
 function tsName() {
@@ -101,16 +105,16 @@ function tsName() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}-${p(d.getMilliseconds(), 3)}`;
 }
 const isPlain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-const canon = (x) => (Array.isArray(x) ? x.map(canon) : isPlain(x) ? Object.fromEntries(Object.keys(x).sort().map((k) => [k, canon(x[k])])) : x);
-const sameState = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
-
 // The vdo.state object inside a `vdoninja:update` frame, or null. Both wire shapes are read:
 // the current escaped string field `vdoninjaJson`, and the nested `vdoninja` object an older
 // "VDO Push" / "VDO Sync" paste still broadcasts (this tool is run BEFORE the actions are updated).
 function stateOf(d) {
   if (!d || d.type !== 'vdoninja:update') return null;
   let v = d.vdoninja;
-  if (typeof d.vdoninjaJson === 'string') { try { v = JSON.parse(d.vdoninjaJson); } catch { return null; } }
+  if ('vdoninjaJson' in d) {
+    if (typeof d.vdoninjaJson !== 'string') return null;
+    try { v = JSON.parse(d.vdoninjaJson); } catch { return null; }
+  }
   return isPlain(v) ? v : null;
 }
 
@@ -141,150 +145,187 @@ function sbPassword() {
 const b64sha256 = (t) => createHash('sha256').update(t).digest('base64');
 // What the Hello said about its sender, in one line.
 function describePeer(peer) {
-  if (!peer) return 'nothing answered with a Hello (assuming Streamer.bot)';
   if (peer.source === 'mock') return 'the Greenroom mock Streamer.bot (not the real one)';
   return `${String(peer.name || 'Streamer.bot').slice(0, 40)}${peer.version ? ' ' + String(peer.version).slice(0, 20) : ''}`;
 }
 
-// A minimal subscribed SB client: resolves once Subscribe is acked OK. `waitCustom`
-// resolves with the first General.Custom `data` matching pred (or rejects on
-// timeout); `doAction` fires and returns its request id; `waitAck` waits for that id's reply.
-function connect(url) {
+// One named peer, one socket, and at most one action awaiting its own
+// acknowledgement and correlated result. Never replay a write on reconnect.
+function connect(expected) {
+  let target;
+  try { target = new URL(URL_ARG); } catch { throw Error('Invalid Streamer.bot WebSocket URL.'); }
+  if (!['ws:', 'wss:'].includes(target.protocol)) throw Error('Expected ws:// or wss://.');
+  console.log('target: ' + target.origin + '/');
   return new Promise((resolveConn, rejectConn) => {
-    const ws = new WebSocket(url);
-    let idN = 0;
-    const customWaiters = [];
-    const ackWaiters = [];
-    const timer = setTimeout(() => { try { ws.terminate(); } catch {} rejectConn(new Error(`could not reach Streamer.bot at ${url} — is its WebSocket Server on?`)); }, CONNECT_MS);
-    let peer = null;        // what the Hello said about its sender
-    let started = false;    // the Subscribe has gone out
-    let helloTimer = null;  // waiting for the Hello
-    let authId = null;      // the id of the Authenticate request
-    let startSession = () => {};
-
-    function pump(waiters, item) {
-      const i = waiters.findIndex((w) => w.pred(item));
-      if (i !== -1) { const w = waiters.splice(i, 1)[0]; clearTimeout(w.timer); w.resolve(item); }
+    const ws = new WebSocket(target);
+    let peer, authId, subId, pending, closed;
+    let sequence = 0;
+    const timeout = setTimeout(() => stop('Timed out waiting for a named Streamer.bot Hello and subscription.'), CONNECT_MS);
+    function stop(message) {
+      if (closed) return;
+      closed = new Error(message);
+      clearTimeout(timeout);
+      rejectConn(closed);
+      pending?.finish(closed);
+      ws.terminate();
     }
-
-    ws.on('error', (e) => { clearTimeout(timer); rejectConn(e); });
-    // A hang-up before the Subscribe is answered (a refused password can end like that): say so now, not after the 6 s timer.
-    ws.on('close', () => { clearTimeout(timer); rejectConn(new Error('Streamer.bot closed the connection before it served the request. If its WebSocket Server has Authentication on, check the password (GREENROOM_SB_PASSWORD, or "sbPassword" in sidecar/discord-tokens.json, written in quotes).')); });
+    function send(request, args) {
+      const id = 'req' + (++sequence);
+      ws.send(JSON.stringify({ request, id, ...args }));
+      return id;
+    }
+    function subscribe() {
+      subId = send('Subscribe', { events: { general: ['Custom'] } });
+    }
+    function action(name, args, matches, oldSave = false) {
+      return new Promise((res, rej) => {
+        if (closed || ws.readyState !== WebSocket.OPEN) return rej(closed || Error('Connection closed.'));
+        if (pending) return rej(Error('An earlier action is still pending.'));
+        const id = send('DoAction', { action: { name }, args });
+        let acknowledged = false, result, fallback, ambiguous = false;
+        const timer = setTimeout(() => {
+          // Only a pre-upgrade save may use a single untagged old replay.
+          // Never use it as a recovery copy or as proof of a write.
+          if (acknowledged && fallback && !ambiguous && !result) finish(null, fallback);
+          else finish(Error('No confirmed response to ' + name + '. Check the installed Greenroom actions and blocking queue.'));
+        }, REPLY_MS);
+        function finish(error, data) {
+          clearTimeout(timer);
+          pending = null;
+          if (error) rej(error);
+          else res(data);
+        }
+        pending = {
+          finish,
+          ack(m) {
+            if (m.id !== id) return;
+            if (m.status !== 'ok') { finish(Error('Streamer.bot refused the ' + name + ' action.')); return; }
+            acknowledged = true;
+            if (result) finish(null, result);
+          },
+          event(d) {
+            if (matches(d)) {
+              result = d;
+              if (acknowledged) finish(null, d);
+            } else if (oldSave && ['vdoninja:update', 'vdo:sync:empty', 'vdo:error'].includes(d.type)) {
+              if (fallback) ambiguous = true;
+              fallback = d;
+            }
+          },
+        };
+      });
+    }
+    ws.on('error', () => stop('Streamer.bot connection failed. Check the endpoint and WebSocket Server.'));
+    ws.on('close', () => stop('Streamer.bot closed the connection. Check the instance and password.'));
     ws.on('message', (raw) => {
-      let m; try { m = JSON.parse(raw.toString()); } catch { return; }
-      if (m && m.request === 'Hello') {
-        if (started || authId) return;
-        clearTimeout(helloTimer);
-        peer = m.info && typeof m.info === 'object' ? { name: m.info.name, source: m.info.source, version: m.info.version } : { name: '' };
-        const a = m.authentication;
-        const pw = a && typeof a === 'object' && typeof a.salt === 'string' && typeof a.challenge === 'string' ? sbPassword() : '';
-        if (pw) {
-          authId = 'auth' + (++idN);
-          ws.send(JSON.stringify({ request: 'Authenticate', id: authId, authentication: b64sha256(b64sha256(pw + a.salt) + a.challenge) }));
-        } else startSession();
-        return;
-      }
-      if (m && m.id && !m.event && authId && m.id === authId) {
-        authId = null;
-        if (m.status && m.status !== 'ok') { clearTimeout(timer); rejectConn(new Error('Streamer.bot refused the password (GREENROOM_SB_PASSWORD, or sbPassword in sidecar/discord-tokens.json). Nothing was read or changed.')); return; }
-        startSession();
-        return;
-      }
-      if (m && m.id && !m.event) { pump(ackWaiters, m); return; }
-      if (m && m.event && m.event.source === 'General' && m.event.type === 'Custom') {
-        let d = m.data;
-        if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
-        if (d && typeof d === 'object') pump(customWaiters, d);
-      }
-    });
-    const wait = (waiters, ms, pred, what) => new Promise((res, rej) => {
-      const w = { pred, resolve: res, timer: null };
-      w.timer = setTimeout(() => { const i = waiters.indexOf(w); if (i !== -1) waiters.splice(i, 1); rej(new Error('timeout waiting for ' + what)); }, ms);
-      waiters.push(w);
-    });
-    ws.on('open', () => {
-      // Streamer.bot greets a connection with a Hello: wait for it (then authenticate if it asks and a password is configured), or carry on without.
-      helloTimer = setTimeout(() => startSession(), HELLO_MS);
-    });
-    startSession = () => {
-      if (started) return;
-      started = true;
-      clearTimeout(helloTimer);
-      const subId = 'sub' + (++idN);
-      ws.send(JSON.stringify({ request: 'Subscribe', id: subId, events: { general: ['Custom'] } }));
-      // Lowercase `general` is the project's convention (Streamer.bot 1.0.7 accepts any casing; only subscribed clients get events).
-      wait(ackWaiters, CONNECT_MS, (m) => m.id === subId, 'Subscribe ack').then((ack) => {
-        clearTimeout(timer);
-        if (ack.status && ack.status !== 'ok') {
-          rejectConn(new Error(`Streamer.bot refused the Subscribe (${ack.error || ack.status}). If its WebSocket Server has Authentication on and enforced, ${sbPassword() ? 'the password may be wrong, or Streamer.bot was slow to greet (try again)' : 'set GREENROOM_SB_PASSWORD (or "sbPassword" in sidecar/discord-tokens.json, written in quotes), or turn Enforce off'}.`));
+      if (closed) return;
+      let m;
+      try { m = JSON.parse(raw.toString()); } catch { return; }
+      if (!isPlain(m)) return;
+      if (m.request === 'Hello') {
+        const name = m.info?.name;
+        if (!GRBackup.named(name) || (expected !== undefined && name !== expected) || (peer && name !== peer.name)) {
+          stop('Missing or mismatched Streamer.bot instance. Verify Hello.info.name and the selected endpoint.');
           return;
         }
-        resolveConn({
-          peer,
-          waitCustom: (pred, ms, what) => wait(customWaiters, ms, pred, what),
-          doAction(name, args) { const id = 'req' + (++idN); ws.send(JSON.stringify({ request: 'DoAction', id, action: { name }, args })); return id; },
-          waitAck: (id, ms, what) => wait(ackWaiters, ms, (m) => m.id === id, what),
-          close() { try { ws.close(); } catch {} },
-        });
-      }).catch(rejectConn);
-    };
+        if (peer) return;
+        peer = { name, source: m.info.source, version: m.info.version };
+        console.log('peer:   ' + describePeer(peer) + ' (instance ' + JSON.stringify(name) + ')');
+        const a = m.authentication;
+        const pw = a && sbPassword();
+        if (pw) {
+          if (typeof a.salt !== 'string' || typeof a.challenge !== 'string') {
+            stop('Incomplete Streamer.bot authentication challenge.');
+            return;
+          }
+          authId = send('Authenticate', { authentication: b64sha256(b64sha256(pw + a.salt) + a.challenge) });
+        } else subscribe();
+        return;
+      }
+      if (!peer) return;
+      if (m.id && !m.event) {
+        if (m.id === authId) {
+          if (m.status !== 'ok') { stop('Streamer.bot refused the password. Check GREENROOM_SB_PASSWORD.'); return; }
+          authId = null;
+          subscribe();
+        } else if (m.id === subId) {
+          if (m.status !== 'ok') { stop('Streamer.bot refused the Subscribe. Check GREENROOM_SB_PASSWORD or sbPassword.'); return; }
+          clearTimeout(timeout);
+          resolveConn({ peer, action, close() { ws.close(); } });
+        } else pending?.ack(m);
+        return;
+      }
+      if (m.event?.source !== 'General' || m.event.type !== 'Custom') return;
+      let d = m.data;
+      if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
+      if (isPlain(d)) pending?.event(d);
+    });
   });
 }
 
-// Ask Streamer.bot for the saved config. Resolves { kind: 'state', state, oldWire } | { kind: 'empty' } | { kind: 'error', message }
-// | { kind: 'silent' } (nothing came back). A refused or missing action is fatal, with the server's own words.
-async function readCurrent(sb) {
-  const replyP = sb.waitCustom((d) => stateOf(d) || (d && (d.type === 'vdo:sync:empty' || d.type === 'vdo:error')), REPLY_MS, 'vdoninja:update replay').catch(() => null);
-  const id = sb.doAction('VDO Sync', { reason: 'backup' });
-  const ack = await sb.waitAck(id, REPLY_MS, 'VDO Sync ack').catch(() => null);
-  if (!ack) die('Streamer.bot did not acknowledge the "VDO Sync" action.');
-  if (ack.status && ack.status !== 'ok') die(`Streamer.bot refused the "VDO Sync" action: ${ack.error || ack.status}. Is an action named exactly "VDO Sync" present (and compiled)?`);
-  const d = await replyP;
-  if (!d) return { kind: 'silent' };
-  if (d.type === 'vdo:sync:empty') return { kind: 'empty' };
-  if (d.type === 'vdo:error') return { kind: 'error', message: d.message || '(no message)' };
-  return { kind: 'state', state: stateOf(d), oldWire: d.vdoninjaJson === undefined };
-}
-
-function schemaProblem(state, source) {
-  const sv = Number(state.schemaVersion);
-  if (Number.isFinite(sv) && sv > SUPPORTED_SCHEMA) {
-    return `${source} comes from a newer Greenroom (schemaVersion ${sv}) than this tool understands (${SUPPORTED_SCHEMA}). Update Greenroom first.`;
+const requestId = () => randomBytes(16).toString('hex');
+async function readForBackup(sb, oldSave = false) {
+  const id = requestId();
+  const d = await sb.action('VDO Sync', { reason: 'backup', backupReadId: id },
+    (m) => m.type === 'vdo:backup:read' && m.backupReadId === id, oldSave);
+  if (d.type !== 'vdo:backup:read') {
+    if (d.type === 'vdo:sync:empty') return { kind: 'empty' };
+    if (d.type === 'vdo:error') return { kind: 'error', message: /DateTime/i.test(d.message) ? 'DateTime error' : 'replay failed' };
+    const state = stateOf(d);
+    const problem = GRBackup.stateProblem(state);
+    if (problem) throw Error(problem);
+    console.log('  Older VDO Sync. This save used an uncorrelated replay. Verify it after upgrading the actions.');
+    return { kind: 'state', state, oldWire: d.vdoninjaJson === undefined };
   }
-}
-
-// Both save and restore snapshot the live seats. An older tool could silently
-// drop newer seat settings, including from the pre-restore recovery copy.
-async function readForBackup(sb) {
-  const cur = await readCurrent(sb);
-  if (cur.kind === 'state') {
-    const problem = schemaProblem(cur.state, 'the saved config');
-    if (problem) die(problem + ' Nothing was changed.');
+  const { stateHash, result } = d;
+  if (typeof stateHash !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(stateHash)) throw Error('Invalid backup digest.');
+  if (result === 'empty' && stateHash === b64sha256('') && !('vdoninjaJson' in d)) return { kind: 'empty', stateHash };
+  if (result === 'invalid' && !('vdoninjaJson' in d)) return { kind: 'invalid', stateHash };
+  if (result !== 'state' || typeof d.vdoninjaJson !== 'string' || b64sha256(d.vdoninjaJson) !== stateHash) {
+    throw Error('Could not verify the saved configuration. Nothing was changed.');
   }
-  return cur;
+  let state;
+  try { state = JSON.parse(d.vdoninjaJson); } catch { throw Error('Malformed backup reply.'); }
+  const problem = GRBackup.stateProblem(state);
+  if (problem) throw Error('Cannot safely copy the saved configuration. ' + problem);
+  return { kind: 'state', state, stateHash };
 }
 
-// A temp file next to the target, flushed, then renamed over it: a crash never leaves half a snapshot.
-async function writeAtomic(out, text) {
+// Flush a private sibling before publishing it. Only an explicit save
+// with --force may replace a file, even one created while Sync was running.
+async function writeSnapshot(out, text, replace = false) {
   await mkdir(dirname(out), { recursive: true });
-  const tmp = `${out}.tmp-${process.pid}`;
+  const tmp = `${out}.tmp-${requestId()}`;
+  const fh = await open(tmp, 'wx', 0o600);
+  let moved = false;
   try {
-    const fh = await open(tmp, 'w');
     try { await fh.writeFile(text, 'utf-8'); await fh.sync(); } finally { await fh.close(); }
-    await rename(tmp, out);
-  } catch (e) { await rm(tmp, { force: true }).catch(() => {}); throw e; }
+    if (replace) {
+      await rename(tmp, out);
+      moved = true;
+    } else {
+      try { await link(tmp, out); }
+      catch (e) {
+        // Some removable or network drives cannot link files. Keep the
+        // no-overwrite rule there too. Recovery always checks the copy.
+        if (!['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM', 'EINVAL'].includes(e.code)) throw e;
+        await copyFile(tmp, out, constants.COPYFILE_EXCL);
+      }
+    }
+  } finally {
+    if (!moved) await rm(tmp, { force: true });
+  }
 }
-const envelopeText = (state) => JSON.stringify({ kind: 'greenroom-vdo-backup', savedAt: new Date().toISOString(), vdoninja: GRRoleSession.snapshot(state) }, null, 2) + '\n';
+const envelopeText = (instance, state) => JSON.stringify(GRBackup.envelope(instance, state), null, 2) + '\n';
 
 // ── save ────────────────────────────────────────────────────────────────────────────────────────
 async function save(file) {
   const out = file ? resolveOut(file) : resolve(BACKUP_DIR, `vdo-state-${tsName()}.json`);
   if (file && existsSync(out) && !FORCE) die(`${out} already exists; pass --force to overwrite it (through npm: npm run backup -- ${file} --force).${process.env.npm_config_force === 'true' ? ' npm took a --force for itself: flags go after the --.' : ''}`);
-  console.log(`target: ${URL_ARG}`);
-  const sb = await connect(URL_ARG);
-  console.log(`peer:   ${describePeer(sb.peer)}`);
+  const sb = await connect(INSTANCE);
   try {
-    const cur = await readForBackup(sb);
+    const cur = await readForBackup(sb, true);
+    if (cur.kind === 'invalid') die('The persisted configuration is not valid JSON. No backup was written.');
     if (cur.kind === 'empty') die('Streamer.bot has no vdo.state saved yet — nothing to back up. Open the control page and set a room or add a guest first (it pushes on the first edit).');
     if (cur.kind === 'error') {
       // Streamer.bot's own date parse can refuse to broadcast a state (an old VDO Sync pastes it into the frame as an object).
@@ -293,8 +334,7 @@ async function save(file) {
         : '';
       die(`the "VDO Sync" action reported an error: ${cur.message}.${dateHint}`);
     }
-    if (cur.kind === 'silent') die('Streamer.bot sent no vdo.state back. Either nothing is saved yet (open the control page and set a room or add a guest first; it pushes on the first edit), or the "VDO Sync" action is not answering (check that it exists and that its C# compiled).');
-    await writeAtomic(out, envelopeText(cur.state));
+    await writeSnapshot(out, envelopeText(sb.peer.name, cur.state), FORCE);
     console.log(`saved ${out}`);
     console.log(`  ${summarize(cur.state)}`);
     console.log('  (contains the room password — keep this file private)');
@@ -327,118 +367,86 @@ function decodeSnapshot(buf) {
   return new TextDecoder('utf-8').decode(buf);
 }
 
-// Check a snapshot the way the control page checks an import. Returns { payload } or { problem }.
-function checkSnapshot(parsed) {
-  if (!isPlain(parsed)) return { problem: 'that file is not a Greenroom vdo backup (expected a JSON object).' };
-  let payload;
-  if (parsed.kind === 'greenroom-vdo-backup') {
-    payload = parsed.vdoninja;
-  } else if ('kind' in parsed) {
-    return { problem: `that is a different kind of file ("kind": ${JSON.stringify(parsed.kind)}), not a Greenroom config backup.` };
-  } else if (FORCE) {
-    payload = isPlain(parsed.vdoninja) ? parsed.vdoninja : parsed; // --force: a raw vdo.state payload, or an envelope without a kind
-  } else {
-    return { problem: 'that file is not a Greenroom vdo backup (no "kind": "greenroom-vdo-backup"). Pass --force if it really is a raw vdo.state payload.' };
-  }
-  if (!isPlain(payload)) return { problem: 'the backup holds no vdo.state object.' };
-  if (typeof payload.room !== 'string') return { problem: 'the room in that file is not text, so it cannot be a Greenroom config.' };
-  if (!Array.isArray(payload.slots)) return { problem: 'that file has no slots list — it does not look like a vdo.state snapshot.' };
-  if (!Array.isArray(payload.directory)) return { problem: 'that file has no directory list — it does not look like a vdo.state snapshot.' };
-  const problem = schemaProblem(payload, 'that file');
-  if (problem) return { problem };
-  const badSlot = payload.slots.findIndex((x) => !isPlain(x));
-  if (badSlot !== -1) return { problem: `slot entry ${badSlot + 1} is not an object, so the page would drop or mangle it. Fix the file.` };
-  // A Discord ID is 17-19 digits: JSON.parse rounds it when it is written as a number, so the digits are already wrong.
-  const asNumber = (list) => list.some((x) => isPlain(x) && typeof x.discordUserId === 'number');
-  if (asNumber(payload.directory) || asNumber(payload.slots)) {
-    return { problem: 'that file stores a Discord user ID as a number, which has already lost digits. Edit the file so each ID is in quotes ("discordUserId": "123..."), or save the snapshot again.' };
-  }
-  const dir = GRRoleSession.directory(payload.directory);
-  // A snapshot without viewFlags (older, or hand-made) would give the overlay no flags at all: restore the default ones.
-  const withFlags = typeof payload.viewFlags === 'string' ? payload : { ...payload, viewFlags: DEFAULT_VIEWFLAGS };
-  return { payload: { ...withFlags, directory: dir }, dropped: payload.directory.length - dir.length };
-}
-
 async function restore(file) {
   const path = resolveIn(file);
   let buf;
-  try { buf = await readFile(path); } catch (e) { return die(`could not read ${path}: ${e.message}`); }
+  try { buf = await readFile(path); } catch (e) { die('Cannot read backup file: ' + e.message); }
   let parsed;
-  try { parsed = JSON.parse(decodeSnapshot(buf)); }
-  catch (e) {
-    const odd = (buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff))) || buf.includes(0);
-    // V8 quotes a piece of the text in "Unexpected token …, "<snippet>" is not valid JSON": it may hold the room password, so keep only the kind of error.
-    const msg = String(e.message).replace(/^Unexpected token[\s\S]*is not valid JSON$/, 'an unexpected character (not valid JSON)').replace(/"[^"]*"/g, '"…"').replace(/'[^']*'/g, "'…'");
-    return die(`could not parse ${path}: ${msg}${odd ? ' (the file looks like UTF-16 or has stray bytes: re-save it as UTF-8)' : ''}`);
+  try { parsed = JSON.parse(decodeSnapshot(buf)); } catch {
+    // V8's syntax error can quote private fields from the file.
+    die('Could not parse the backup. Use valid UTF-8 or UTF-16 JSON with a BOM for UTF-16.');
   }
-  const checked = checkSnapshot(parsed);
-  if (checked.problem) return die(`${path}: ${checked.problem} Nothing was changed.`);
-  console.log(`target: ${URL_ARG}`);
-  const sb = await connect(URL_ARG);
-  console.log(`peer:   ${describePeer(sb.peer)}`);
+  const checked = GRBackup.inspect(parsed, { legacy: cmd === 'import-legacy', raw: options.has('--raw') });
+  if (checked.problem) die(checked.problem + ' Nothing was changed.');
+  if (FROM && checked.instance !== FROM) die('The source instance does not match --from.');
+  if (INSTANCE && checked.instance !== INSTANCE) die('The backup belongs to another instance. Use migrate for a deliberate transfer.');
+  const expected = TO || checked.instance;
+  console.log('source: ' + (checked.instance ? JSON.stringify(checked.instance) : 'unverified legacy file'));
+  console.log('destination: ' + JSON.stringify(expected));
+  const sb = await connect(expected);
   try {
     const cur = await readForBackup(sb);
-    // The file is pushed as a NEW write (control/vdo-rev.js): stamped as this tool's (writer "backup", which every director reads as a
-    // request to put the live IDs back), with a rev above BOTH the clock and the rev the saved state holds now (a stored rev can be
-    // ahead of a clock that was corrected, and every page would drop a lower one as stale), and with the slots' stream IDs blanked:
-    // they were true when the file was saved, not now.
-    const heldRev = cur.kind === 'state' ? Number(cur.state && cur.state.rev) || 0 : 0;
-    const { rev: _r, writer: _w, schemaVersion: _s, ...rest } = GRRoleSession.snapshot(checked.payload);
-    const payload = { ...rest, slots: checked.payload.slots.map((s) => ({ ...s, streamID: '' })), schemaVersion: SUPPORTED_SCHEMA, rev: Math.max(Date.now(), heldRev + 1), writer: 'backup' };
-    const curLine = cur.kind === 'state' ? summarize(cur.state)
-      : cur.kind === 'empty' ? 'nothing saved yet'
-      : cur.kind === 'error' ? `unreadable (Streamer.bot reported: ${cur.message})`
-      : 'no answer from VDO Sync';
-    console.log(`  current: ${curLine}`);
-    console.log(`  file:    ${summarize(payload)}${checked.dropped ? `  (${checked.dropped} directory entr${checked.dropped === 1 ? 'y' : 'ies'} dropped: no name, or no label and no Discord ID)` : ''}`);
-    const unreadable = cur.kind === 'silent' || cur.kind === 'error';
-    if (unreadable) {
-      console.log('  NOTE: the current config cannot be read, so no copy of it can be saved before it is replaced.');
-      if (!FORCE) {
-        return die((cur.kind === 'silent'
-          ? 'Streamer.bot sent nothing back for VDO Sync. Check that "VDO Sync" exists and compiled.'
-          : `VDO Sync reported an error (${cur.message}).`)
-          + ' Pass --force to restore anyway, without a copy of the current config. Nothing was changed.', 2);
+    const waive = options.has('--without-recovery');
+    if (cur.kind === 'invalid') {
+      console.log('  The persisted JSON is invalid. No copy can be saved.');
+      if (cmd !== 'restore' || !waive) {
+        die(cmd === 'restore' ? 'Only a same-profile restore can use --without-recovery. Nothing was changed.'
+          : 'A transfer requires a readable recovery copy. Nothing was changed.', 2);
       }
+    } else if (waive) die('--without-recovery is only for a confirmed invalid JSON store.', 2);
+    if (cmd !== 'restore' && cur.kind !== 'state') {
+      die('A migration or legacy import needs a readable destination config. Save an initial config on that profile first.', 2);
     }
+
+    // A restore replaces the whole saved configuration, including the chosen
+    // director. Give it a fresh revision higher than the destination's clock.
+    const prior = cur.state;
+    const rev = prior?.rev ?? 0;
+    if (!Number.isSafeInteger(rev) || rev < 0 || rev >= Number.MAX_SAFE_INTEGER) die('Unsafe revision in the destination config.');
+    const payload = GRBackup.restoreState(checked.payload);
+    const before = payload.directory.length;
+    payload.directory = GRRoleSession.directory(payload.directory);
+    const dropped = before - payload.directory.length;
+    if (typeof payload.viewFlags !== 'string') payload.viewFlags = DEFAULT_VIEWFLAGS;
+    Object.assign(payload, { schemaVersion: SUPPORTED_SCHEMA, rev: Math.max(Date.now(), rev + 1), writer: 'backup' });
+    const director = (v) => v.alwaysOnDirector === 'director-min' ? 'director-min' : 'dock';
+    console.log('  current: ' + (prior ? summarize(prior) : cur.kind === 'empty' ? 'nothing saved yet' : 'invalid JSON'));
+    console.log('  file:    ' + summarize(payload) + (dropped ? ' (' + dropped + ' directory entries dropped)' : ''));
+    console.log('  director: ' + (prior ? director(prior) : 'unknown') + ' -> ' + director(payload));
     if (!YES) {
-      console.log('  This would REPLACE the saved config with the file. Nothing was changed.');
-      console.log('  Run again with --yes to do it:  node backup.mjs restore <file> --yes');
-      console.log('  (through npm the flag goes after a --:  npm run backup:restore -- <file> --yes)');
-      if (process.env.npm_config_yes === 'true') console.log('  npm took a --yes for itself (npm_config_yes is set), so it never reached this tool: write it after the --.');
+      console.log('  Preview only. Nothing was changed. Repeat the same command with --yes to replace the saved configuration.');
+      if (cmd === 'restore' && !waive) console.log('  npm run backup:restore -- <file> --yes  (keep your endpoint and instance flags)');
+      if (process.env.npm_config_yes === 'true') console.log('  npm took --yes for itself. Put flags after --.');
       process.exit(2);
     }
-    if (cur.kind === 'state') {
-      const pre = resolve(BACKUP_DIR, `pre-restore-${tsName()}.json`);
-      await writeAtomic(pre, envelopeText(cur.state));
-      console.log(`  saved the current config first: ${pre}`);
-      if (cur.oldWire) console.log('  (that copy came through the OLD broadcast format, in which Streamer.bot re-formats date-shaped guest names; it may not be exact)');
-    } else console.log('  (no current config could be saved first)');
 
-    // Arm both waiters BEFORE the push, so neither the ack nor the rebroadcast can be missed.
-    const echoP = sb.waitCustom((d) => (stateOf(d) && sameState(stateOf(d), payload)) || (d && d.type === 'vdo:error'), REPLY_MS, 'the rebroadcast').catch(() => null);
-    const id = sb.doAction('VDO Push', { payload: JSON.stringify(payload) });
-    const ack = await sb.waitAck(id, REPLY_MS, 'VDO Push ack').catch(() => null);
-    if (!ack) die('Streamer.bot did not acknowledge the VDO Push. The config was NOT confirmed restored.', 2);
-    if (ack.status && ack.status !== 'ok') die(`Streamer.bot refused the VDO Push: ${ack.error || ack.status}. The config was NOT restored.`, 2);
-    let seen = await echoP;
-    if (seen && seen.type === 'vdo:error') {
-      die(`the "VDO Push" action reported an error: ${seen.message || '(no message)'}. NOT confirmed: the config may or may not have been saved (an action older than the string-field ones saves first and then fails to broadcast it). Check the dock, or take a backup and compare.`, 2);
+    let recovery = 'No existing configuration to copy.';
+    if (prior) {
+      const path = resolve(BACKUP_DIR, `pre-restore-${tsName()}-${requestId()}.json`);
+      const text = envelopeText(sb.peer.name, prior);
+      await writeSnapshot(path, text);
+      if (await readFile(path, 'utf8') !== text) die('Recovery copy verification failed. Nothing was changed.');
+      recovery = 'Recovery copy: ' + path;
+    } else if (waive) recovery = 'No copy was saved because you selected --without-recovery.';
+    console.log('  ' + recovery);
+
+    // The freshly read digest binds the write to the destination copy. Only
+    // the reply after SetGlobalVar and its persisted read-back can confirm it.
+    const restoreId = requestId();
+    const restorePayload = JSON.stringify(payload);
+    try {
+      const receipt = await sb.action('VDO Push', { restoreId, expectedHash: cur.stateHash, restorePayload },
+        (m) => m.type === 'vdo:backup:result' && m.restoreId === restoreId);
+      if (receipt.result === 'changed') throw Error('The destination changed after the preview read. No replacement was made.');
+      if (receipt.result !== 'stored' || receipt.stateHash !== b64sha256(restorePayload)) {
+        throw Error('The action did not verify the requested persisted state.');
+      }
+    } catch (e) {
+      die('NOT confirmed restored. ' + e.message + ' ' + recovery +
+        ' Check the saved state on this profile before trying again. Do not rely on an overlay or an echo.', 2);
     }
-    if (!seen) {
-      // No matching rebroadcast: read it back instead.
-      const again = await readCurrent(sb);
-      if (again.kind === 'state' && sameState(again.state, payload)) seen = again;
-    }
-    if (!seen) {
-      die('the push was acknowledged, but Streamer.bot did not confirm it: no matching rebroadcast and the saved config does not match the file. '
-        + 'Check that the "VDO Push" action exists and compiled. (If your config has names that look like dates and the actions are not updated yet, Streamer.bot re-formats them in the old broadcast format.) NOT confirmed restored.', 2);
-    }
-    console.log(`restored ${path}`);
-    console.log(`  Streamer.bot now holds: ${summarize(payload)}`);
-    console.log('  Open overlays and control pages receive it as a broadcast; reload a control page that still shows the old config before you edit anything in it.');
-    console.log('  The slots\' stream IDs were blanked (they were true on the day the file was saved): a running director puts the live ones back within a few seconds.');
-    console.log('  That needs a director running: the dock open, or the director-min source (tick "director-min.html is my always-on director" in the dock if you use it).');
+    console.log(`restored ${path} on ${JSON.stringify(sb.peer.name)}. The action verified the persisted value.`);
+    console.log('  Stream IDs were blanked. The designated director can now resolve the live cameras.');
   } finally { sb.close(); }
 }
 
@@ -461,8 +469,8 @@ async function list() {
 // ── Entry ───────────────────────────────────────────────────────────────────────────────────────
 try {
   if (cmd === 'save') await save(positional[0]);
-  else if (cmd === 'restore') await restore(positional[0]);
   else if (cmd === 'list') await list();
+  else await restore(positional[0]);
   process.exit(0);
 } catch (e) {
   die(e && e.message ? e.message : String(e));

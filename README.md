@@ -140,6 +140,7 @@ control/    control.html (director + slot editor + invite builder + Discord sect
               by both pages so the 1×1 director auto-populates on its own)
             role-slots.js (camera assignment and waiting order) · role-session.js
               (broadcast overrides and backup rules)
+            backup-format.js (profile ownership and validation for the dock and CLI)
             vdo-url.js (the vdo.ninja URL rules: password encoding, view flags; an identical
               copy lives in overlay/)
             vdo-rev.js (rev / writer stamps and echo tracking for vdo.state, shared by both pages)
@@ -162,40 +163,73 @@ There are deliberately no per-slot HTML stubs: stubs only ever served OBS
 
 ## Backups
 
-The dock config — room, password, slots, invite, and the **guest directory /
-nameplates** — lives in Streamer.bot's persisted `vdo.state` global. Backups
-keep saved roles, pins and role slot definitions. They omit broadcast overrides
-and the current occupants of those slots. Two ways
-to keep a file copy:
+Streamer.bot keeps the room, password, invite, slots, guest directory and
+director setting in `vdo.state`. Every new backup records the exact
+`Hello.info.name` of the connected instance. Give each profile a distinct
+name. An ordinary restore only works on the named profile. Use trusted files
+and a trusted endpoint. A name can prevent a mix-up but cannot prove identity.
 
-- **In the control page:** the header's **Export config** / **Import config**
-  buttons. Export downloads a JSON snapshot; Import loads one and re-pushes it to
-  SB (so it persists like an edit — it *replaces* the current config). Inside an **OBS dock**
-  the download may save silently (OBS 33) or not at all (OBS 32 and older): the page then shows
-  the snapshot in a box in the Room & Director section, with a **Copy** button: copy it and save it in a file yourself.
-- **CLI** (your real Streamer.bot must be running; it needs Node 22.12+ and a one-time `npm install --omit=dev` in this folder, which installs `ws`. The development mock is not a place to keep a backup):
-  ```
-  npm run backup                                   # → backups/vdo-state-<timestamp>.json
-  npm run backup -- D:\safe\greenroom.json           # → that file (refused if it exists, unless --force)
-  npm run backup:list
-  npm run backup:restore -- backups/<file>         # check the snapshot, show current vs new; changes nothing
-  npm run backup:restore -- backups/<file> --yes   # …and really replace the saved config
-  ```
-  `restore` checks the file the way the control page checks an import (a Greenroom snapshot, a text room,
-  slots and a directory, Discord IDs in quotes, nothing from a newer Greenroom), saves the current config to
-  `backups/pre-restore-<time>.json`, pushes the snapshot as a new write (with the slots' stream IDs blanked, since
-  they were true on the day the file was saved: a running director puts the live ones back within a few seconds, so
-  have the dock open, or the `director-min` source running), and says whether Streamer.bot confirmed it. `--force`
-  accepts a raw `vdo.state` payload with no `kind` (and `save` over an existing file). A snapshot saved as UTF-16
-  by Notepad or PowerShell is read too. If Streamer.bot holds a newer configuration version,
-  both save and restore stop before writing anything, even with `--force`. Update Greenroom first.
-  Put flags after a `--` (npm swallows a bare `--url`; the tool refuses to run when it sees that):
-  `npm run backup -- --url ws://127.0.0.1:8081/`. `SB_WS_URL` / `SB_WS_PORT` also point it at a non-default SB.
+**Keep snapshots private.** They include the room password and may include
+numbered camera IDs. Use the ignored `backups/` folder or set
+`GREENROOM_BACKUP_DIR` to a protected directory outside the web roots.
+Back up `sidecar/discord-voice-config.json` separately for Discord favorites
+and settings. The live roster stays out of both backups.
 
-Snapshots contain the **room password**, so `backups/` is gitignored — treat the
-files as secret. The Discord bot's favorites/settings are already file-based in
-`sidecar/discord-voice-config.json` (copy it to back those up); the live voice
-roster is intentionally not snapshotted.
+### Save or restore on the same profile
+
+With Streamer.bot running, use Node 22.12+ and run `npm install --omit=dev`
+once in this folder. Run these commands here and replace `Studio A` with
+the exact name from your bot.
+
+```sh
+npm run backup -- backups/studio-a.json --instance "Studio A"
+npm run backup:list
+npm run backup:restore -- backups/studio-a.json
+npm run backup:restore -- backups/studio-a.json --yes
+```
+
+Without a file name, `npm run backup` saves a dated file under `backups/`.
+The list command shows the configured backup directory. An explicit path
+is relative to where you ran the command. Only `save` accepts `--force` to
+overwrite a local file. Put npm flags after `--`, for example
+`npm run backup -- --instance "Studio A" --url ws://127.0.0.1:8080/`.
+`SB_WS_URL` or `SB_WS_PORT` also selects an endpoint.
+
+Preview the restore first. It prints the current and proposed settings,
+including the director, and exits 2 without writing. Repeat with `--yes`
+only after checking them. The CLI saves and verifies a recovery copy of the
+destination before replacing existing settings. It checks that the state
+hasn't changed and requires Streamer.bot to read back the saved value.
+If confirmation fails, keep the copy and check the store before retrying.
+
+**In the dock**, wait for the named profile to sync. **Export config** saves
+a JSON file. If OBS hides or skips the download, copy the text in **Room &
+Director** and save it privately. **Import config** accepts a current
+same-profile backup, asks for confirmation and pushes an ordinary edit.
+Use the CLI when you need a recovery copy and a verified save.
+
+### Transfer or import an older file
+
+To move settings between profiles, first save a named backup on the source.
+Connect to the destination for the following preview. Only `migrate` accepts
+two different names. For older files without an owner, use `import-legacy`.
+Add `--raw` only for a bare `vdo.state` object.
+
+```sh
+node backup.mjs migrate backups/studio-a.json --from "Studio A" --to "Studio B"
+node backup.mjs import-legacy backups/old-backup.json --to "Studio B"
+node backup.mjs import-legacy backups/old-state.json --raw --to "Studio B"
+```
+
+Choose **one** command and check the preview. For a write, repeat that
+command with `--yes`. Both transfer paths require a readable destination
+configuration and a verified recovery copy. Neither allows a waiver.
+A backup keeps saved roles, pins, seat definitions and the selected director.
+Restore discards broadcast overrides, role occupants and old camera IDs.
+The chosen director resolves the cameras again when it runs.
+
+See [recovery and upgrades](docs/STREAMERBOT-SETUP.md#verified-recovery)
+for action compatibility, empty or damaged stores and rollback.
 
 ## Updating
 

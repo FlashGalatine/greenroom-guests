@@ -22,6 +22,7 @@ namespace Harness
 
         // "" = never fails; "first" = the first broadcast throws; "all" = every broadcast throws;
         // "type:<frame type>" = a broadcast whose frame has that "type" throws.
+        // "store" and "ignore-store" model a failed write after publication.
         public string ThrowOnBroadcast = "";
         public bool Reserialize;     // (NEWTONSOFT builds only) parse + re-serialise like Streamer.bot
         int broadcasts;
@@ -42,6 +43,7 @@ namespace Harness
 
         public T GetGlobalVar<T>(string name, bool persisted)
         {
+            Trace.Add("Get:" + name);
             object o;
             Dictionary<string, object> d = persisted ? Persisted : Temp;
             return d.TryGetValue(name, out o) && o is T ? (T)o : default(T);
@@ -49,8 +51,9 @@ namespace Harness
 
         public void SetGlobalVar(string name, object value, bool persisted)
         {
-            (persisted ? Persisted : Temp)[name] = value;
             Trace.Add("Set:" + name);
+            if (ThrowOnBroadcast == "store") throw new InvalidOperationException("stub: storage failed");
+            if (ThrowOnBroadcast != "ignore-store") (persisted ? Persisted : Temp)[name] = value;
         }
 
         public void UnsetGlobalVar(string name, bool persisted)

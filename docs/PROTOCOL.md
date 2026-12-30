@@ -38,7 +38,7 @@ Streamer.bot is the entire bus — there is no other server.
 // still name the address: remove `sbpass` from an OBS log before you share it.
 // The Hello's `info.source` is "mock" for the development mock: the bridge refuses a peer that says so (unless GREENROOM_ALLOW_MOCK=1,
 // for the tests) and acts on nothing before it has seen a genuine Hello; the control page shows a "MOCK Streamer.bot" banner; `backup.mjs`
-// names the peer it reached.
+// requires a named Hello and checks any expected name before authentication or subscription.
 
 // DoAction — an ack {id, status:'ok'} means only that the action STARTED, not that it
 // succeeded. An invalid argument or a runtime exception inside a running state action is
@@ -127,6 +127,8 @@ re-emit every `data` with a `.type` as a window `svc:message` CustomEvent.
 | `VDO Push` | control pages | `payload` | broadcast `{"type":"vdoninja:update","vdoninjaJson":"<payload, escaped>"}`, **then** `SetGlobalVar("vdo.state", payload, **true**)` |
 | `Discord Voice Push` | bridge sidecar | `payload` | broadcast `{"type":"discord:voice:update","discordVoiceJson":"<payload, escaped>"}`, **then** `SetGlobalVar("discord.state", payload, **false**)` |
 | `VDO Sync` | every page on connect | `reason` | read both globals (same persistence flags) → replay each non-empty one the same way, each replay in its own `try` (no order is promised). An empty `vdo.state` broadcasts `{"type":"vdo:sync:empty"}`; an empty `discord.state` is skipped |
+| `VDO Sync` | backup CLI | `backupReadId` | read the persisted VDO global and send [a correlated reply](#backup-reads-and-restores) |
+| `VDO Push` | backup CLI | `restoreId`, `expectedHash`, `restorePayload` | check, broadcast, store, read back and send a restore result |
 | `Discord Voice Command` | control page | `command`, `value` | broadcast `{"type":"discord:voice:command","command":…,"value":…}` |
 | `Discord Bridge Start` *(optional)* | SB startup trigger | — | `Process.Start` the sidecar hidden |
 
@@ -141,8 +143,8 @@ containers nest at most 32 deep. Anything else is refused with an error broadcas
 cached blob before replaying it; an invalid one is reported (`cached state is not
 valid JSON - …`, with the remedy that fits: Import a backup or re-save for `vdo.state`,
 the bridge's next push for `discord.state`), not replayed, and **kept** (the action
-never unsets a global). The only other C#-built JSON is the tiny command broadcast
-and the error shapes. The broadcast comes **before** the cache write, so a broadcast
+never unsets a global). The actions also build command, error and backup replies.
+The normal broadcast comes **before** the cache write, so a broadcast
 that fails (an exception in `WebsocketBroadcastJson`) never leaves a saved state
 behind that no client has seen.
 
@@ -158,7 +160,54 @@ beats a blank slot.
 `discord.state` is non-persisted (`false`) — stale speaking/presence state must
 NOT replay after an SB restart; the sidecar re-pushes on reconnect.
 
-## `vdoninja` payload (assembled only by the control pages)
+## Backup reads and restores
+
+The dock and CLI use [the same file format](../control/backup-format.js).
+A file has `kind: "greenroom-vdo-backup"`, `formatVersion: 2`, `instance`,
+`savedAt` and `vdoninja`. File format and configuration schema are separate.
+`instance` is the exact, case-sensitive `Hello.info.name`. No address or
+WebSocket password is needed in the file. The CLI checks the connected
+name before sending credentials or subscribing. Ordinary restore checks
+the owner. Migration checks `--from` against the file and `--to` against
+a different named peer. Only an explicit legacy import can omit the owner.
+
+The CLI makes two requests on the same verified connection. Each requires
+a successful action acknowledgement and its own General/Custom reply in
+either order. IDs are independent random values of 32 lowercase hex digits.
+All hashes are Base64 SHA-256 over the exact UTF-8 text from `vdo.state`,
+using an empty string for an absent global. IDs and hashes correlate state
+and replies. They provide no authentication.
+
+1. `VDO Sync` with `backupReadId` reads only the persisted VDO global.
+   A `vdo:backup:read` event echoes `backupReadId` and returns `stateHash`
+   and `result`. Only `state` includes `vdoninjaJson`, a string whose digest
+   the CLI checks before parsing. `empty` and `invalid` omit the content.
+   This request sends no normal replay or voice update. A pre-upgrade
+   `save` can fall back to a single ordinary replay with a warning.
+2. For a confirmed write the CLI verifies the [recovery copy](STREAMERBOT-SETUP.md#verified-recovery)
+   where required, assigns a fresh revision above the destination and uses
+   writer `backup`. It sends `restoreId`, `expectedHash` from the read and
+   `restorePayload` as text. Omitting `payload` makes an older `VDO Push`
+   refuse the request. Within the blocking queue, Push checks the current
+   digest before broadcasting. A mismatch returns `changed` without a write.
+   Otherwise it broadcasts `vdoninja:update` first, persists the payload
+   and reads `vdo.state` with `persisted=true` before the next queued edit.
+
+Push reports `vdo:backup:result` with `restoreId` and `result`. Only `stored`
+includes `stateHash`, after an exact read-back. The CLI checks the digest
+against its request. An unrelated broadcast, an echo or an acknowledgement
+alone cannot confirm the save. A missing echo is harmless with a verified
+receipt. A later director update can validly replace blank camera IDs.
+`changed`, `failed`, a missing receipt or an unverified result exits 2
+without replaying the write. A lost reply can mean the write succeeded.
+Check the destination before retrying.
+
+The receipt verifies the persisted global during the action. It cannot
+guarantee a later restart or prevent subsequent edits. A storage failure
+after broadcast can temporarily leave the displays ahead of saved state.
+Dock import continues to use the normal edit path.
+
+## `vdoninja` payload (control pages and CLI restores)
 
 ```jsonc
 {

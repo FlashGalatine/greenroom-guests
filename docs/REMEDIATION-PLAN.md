@@ -15,7 +15,7 @@ The December review adds **20 findings** to the register. Nine are high, eight m
 | [22](#sprint-22--patch-both-dependency-trees) | Patch both dependency trees | Both production installs resolve a patched version. No live access is needed. |
 | [23](#sprint-23--protect-the-dock-and-the-director) | Protect the dock and the director | Old callbacks and edits cannot cross profiles. Protect open rows and drafts. |
 | [24](#sprint-24--keep-guest-video-and-nameplates-in-sync) | Keep guest video and nameplates in sync | Greenroom and a separate StreamKit PR pass the same nine-page tests. |
-| [25](#sprint-25--make-recovery-verifiable) | Make recovery verifiable | Require an intended owner and proof of saved state. Decide how to allow a deliberate transfer. |
+| [25](#sprint-25--make-recovery-verifiable) | Make recovery verifiable | Require an intended owner and proof of saved state. Require both names and a verified destination copy for a transfer. |
 | [26](#sprint-26--guard-the-optional-bridge-and-schedule) | Guard the optional bridge and schedule | Agree on clock-change behavior. Keep startup disabled during synthetic tests. |
 | [27](#sprint-27--explain-seat-assignment) | Explain seat assignment | Show who can be seated. Verify identity, eligibility and ordering. |
 | [28](#sprint-28--make-test-failures-trustworthy) | Make test failures trustworthy | Make each test prove its claim. Keep a record of outstanding historical checks. |
@@ -178,23 +178,31 @@ Use the Sprint 23 identity rules. Test the backup CLI against a fake store that 
 
 #### GRN-244 · Verify a restore reached storage · High
 
-[`backup.mjs`](../backup.mjs#L418-L438) and [`actions/vdo-push.cs`](../actions/vdo-push.cs#L57-L65)
+[Original restore](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/backup.mjs#L418-L438) and [push action](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/actions/vdo-push.cs#L57-L65)
 
 The CLI reported success and exited 0 when a mock broadcast the matching update and then reported a failed save. The previous state was still stored. No read-back followed the echo.
 
 Require correlated confirmation of persistence or a fresh validated read-back on the intended peer. Keep broadcast-before-save protection for failed broadcasts. Preserve the recovery copy on every uncertain outcome.
 
-- [ ] Inject a late storage error, lost echo, unrelated update, timeout and legitimate director re-resolution. Require a nonzero, unambiguous result for a failed or unconfirmed save. Verify successful recovery after reconnect.
+- [x] Inject a late storage error, lost echo, unrelated update, timeout and legitimate director re-resolution. Require a nonzero, unambiguous result for a failed or unconfirmed save. Verify successful recovery after reconnect.
 
 #### GRN-245 · Bind backups to their intended instance · High
 
-[`backup.mjs`](../backup.mjs#L142-L218) (also lines 277 and 362–418)
+[Original backup format](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/backup.mjs#L142-L218) (also lines 277 and 362–418)
 
-A backup created on A restored on B with the ordinary confirmation flag. The envelope contains a timestamp and state but no source profile. The CLI displays the peer.
+A backup created on A restored on B with the ordinary confirmation flag. The old envelope contained a timestamp and state but no source profile. The CLI displayed the peer.
 
 Record non-secret source identity and require a verified destination. Separate intentional transfer from ordinary restore, raw input and a waived recovery copy. Make legacy import explicit.
 
-- [ ] A mismatch, a missing identity and an old snapshot must stop before a write unless an explicit migration policy covers that case. Retain dry run, schema guards, assignment scrubbing and the pre-restore copy.
+- [x] A mismatch, a missing identity and an old snapshot must stop before a write unless an explicit migration policy covers that case. Retain dry run, schema guards, assignment scrubbing and the pre-restore copy.
+
+**Verified 30 December 2026** with [the recovery suite](../tools/verify-recovery.mjs), [compiled actions](../verify-cs.mjs) and [the dock](../tools/verify-profile-render.mjs). The CLI requires an acknowledgement and a matching receipt after a persisted read-back. A failed or ignored write, lost receipt or wrong digest gave no success. Losing the display echo or letting the director resolve cameras after the save did not invalidate a genuine receipt.
+
+The approved transfer policy requires a separate `migrate` command. The exact source must match the file and the distinct destination must match the peer. `import-legacy` requires a named destination and a separate flag for raw state. Both commands require an existing readable configuration and a verified recovery copy owned by the destination. A competing edit stopped the write. The retained copy restored the original settings after reconnect.
+
+C9–C12 and C32 were rechecked. The [examples](../README.md#backups) use the normal loopback endpoint. `--force` applies only to local file replacement. Without it, a second profile’s file created during sync survived a competing save. An uncertain restore exits 2, keeps the copy and never retries automatically. Unrelated broadcasts cannot confirm a write. Decision 14 still includes the selected director in the configuration. The preview and import prompt show that choice.
+
+See the [wire contract](PROTOCOL.md#backup-reads-and-restores) and [upgrade order](STREAMERBOT-SETUP.md#verified-recovery). The CLI, simulated store, compiled actions and browser tests used disposable data. All nine guest and Interview pages ignored the new backup replies in Edge and Chrome. No live transfer or installation change was part of this test. Sprint 30 still needs a spare-instance recovery and restart check.
 
 ### Sprint 26 · Guard the optional bridge and schedule
 
@@ -332,15 +340,15 @@ Keep the earlier review numbers separate from the GRN inventory. These results a
 
 | Earlier item | December evidence | Required follow-up |
 | --- | --- | --- |
-| C13 | [The backup schema](../backup.mjs#L56) now comes from the shared revision module. | Keep regression coverage for newer snapshots. Close the duplicate-constant issue. |
+| C13 | [The backup schema](../control/backup-format.js) comes from the shared revision module. | Verified in Sprint 25. Both paths reject a newer configuration. |
 | C30 and the duplicate-key PR #9 comments | **High.** With an edit focused, reversing two case-only or identical labels sent the changed name to the other guest despite distinct Discord IDs. The ordinary-label control passed. | Verified in Sprint 23. Reordered edits kept the guest ID and display name together. Ambiguous edits produced no write. |
 | C22 and C23 | **Medium.** A typed draft survived a normal reload, appeared on another populated profile and disappeared on an empty replay. A duplicate-key draft also disappeared beside a curated entry after reload. | Sprint 23 verified per-profile draft storage and recovery after an empty sync. In Sprint 27, cover duplicate keys and offer a choice before absorbing or discarding conflicting fields. |
-| C4, C8, C17 | The C# harness exercised 26,042 inputs. The older changelog says 26,036. [One nudge assertion](../verify.mjs#L784) passes a literal true. [The environment test](../verify.mjs#L4267-L4284) checks a forbidden destination and a truthy process result. | In Sprint 28, check both quiet and working frames. Assert a successful save of a unique fixture from the intended mock and no contact with the excluded endpoint. Correct the count. |
-| C68 | Replaying a caught suite exception twice through the [mutation runner](../tools/mutation/run.mjs#L130-L156) classified it as `KILLED` both times. | In Sprint 28, separate assertion failures, suite exceptions, startup failures, skips and timeouts. A repeated exception must never count as a confirmed kill. |
+| C4, C8, C17 | The C# harness exercised 26,042 inputs. The older changelog says 26,036. [One nudge assertion](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/verify.mjs#L784) passes a literal true. [The environment test](https://github.com/FlashGalatine/greenroom-guests/blob/8526f701eb591389caf059fa67de2139c43bb42a/verify.mjs#L4267-L4284) checks a forbidden destination and a truthy process result. | In Sprint 28, check both quiet and working frames. Assert a successful save of a unique fixture from the intended mock and no contact with the excluded endpoint. Correct the count. |
+| C68 | Replaying a caught suite exception twice through the [mutation runner](../tools/mutation/run.mjs#L130-L156) classified it as `KILLED` both times. | In Sprint 28, separate assertion failures, suite exceptions, startup failures, skips and timeouts. A repeated exception must never count as a confirmed kill. Revisit the seven pre-existing patches that no longer apply (M07, M13, M14, M17a, M17b, M18, M52). |
 
 ## Release and off-air checks
 
-1. **Before implementation** preserve the 15 existing decisions. Confirm the expected identity source and legacy behavior, the policy for intentional cross-profile restores and the daylight-saving rule before changing those paths. Family-wide authentication, a real voice call and any change to Galatine’s layout are separate operator choices.
+1. **Before implementation** preserve the 15 existing decisions. Sprints 23–25 record the identity, compatibility and deliberate transfer rules. Agree on the daylight-saving rule before Sprint 26. Family-wide authentication, a real voice call and any change to Galatine’s layout are separate operator choices.
 2. **For every code PR** reproduce the affected case with synthetic data. Run clean root and sidecar installs, both npm audits, `npm run verify`, `npm run verify:render` and `npm run verify:cs` with the actual serializer. Record compiler or library skips as incomplete. Use isolated mock ports and serial runs or independent directories. Run `node scripts/test-interview.mjs` and the nine-page matrix whenever the wire format, seat rules or kit change.
 3. **Before a rollout** save a protected copy of configuration and exports for each profile, compare recovery files and prove a restore on a spare. Back up the actions, queues, HTTP maps, launcher options, OBS collection, customized assets and previous bundles. Keep sensitive material outside source control and web roots. Use a schema-compatible recovery tool.
 4. **Upgrade one bot at a time** with outputs idle. Stop the optional bridge and unload the old controls. Stage the matching bundle, maps and launcher path. Refresh the dock, designated director, guest sources, plates and all third-party readers before changing producers. Compile each reviewed action. Check the three-action queue after restart and measure real execution order with back-to-back push and sync calls on the spare.

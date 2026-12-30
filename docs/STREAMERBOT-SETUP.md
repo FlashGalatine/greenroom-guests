@@ -127,8 +127,8 @@ overlays since 1.0.29), which is why the order matters:
    shapes; the backup CLI needs Node 22.12+ and a one-time `npm install --omit=dev` in the Greenroom folder). Two caveats: if a guest label or name looks like a date or time, the old
    actions hand the backup a re-formatted copy (the tool says so when it happens), and if
    such a name makes the old `VDO Sync` fail, the backup stops with that error. Neither
-   changes your saved config: carry on with steps 2 and 3, then take the backup again.
-   That one is exact.
+   changes your saved config. Preserve a separate copy of the old data if
+   Sync fails. Take a fresh backup again after steps 2 and 3.
 2. Update the **whole Greenroom folder** (or, at least, `control/`, `overlay/` and
    `backup.mjs`: an older `backup.mjs` cannot read the new frames and would say there is
    nothing to back up), then restart OBS or refresh **every** Greenroom browser source
@@ -136,7 +136,9 @@ overlays since 1.0.29), which is why the order matters:
    control page you keep open in a browser tab, so every page loads code that
    understands the new frames.
 3. **Only then** re-paste `VDO Push`, `VDO Sync` and `Discord Voice Push` into
-   Streamer.bot and click **Compile** on each. No bridge restart is needed.
+   Streamer.bot and click **Compile** on each. Follow the
+   [recovery checks](#verified-recovery) before restoring. These action
+   changes do not require a bridge restart.
 
 If the actions are re-pasted before the pages are updated, any overlay source (a guest
 slot, a nameplate, the roster) still on code older than 1.0.29 shows nothing when the new
@@ -153,6 +155,52 @@ Streamer.bot's persisted `vdo.state`.
   Streamer.bot upgrade**, and keep the file private: it contains the room
   password. Inside an OBS dock the download may save silently or not at all: copy the text from the box the
   page shows. Updating Greenroom itself: the README's **Updating** section.
+
+### Verified recovery
+
+Do this off air. Check the exact [profile name](#using-the-same-address-for-more-than-one-bot)
+of each bot, stop automatic writers and keep a separate private backup for
+each profile. Use the [backup commands](../README.md#backups) from the
+Greenroom folder. Select the endpoint with `--url` if necessary. The CLI
+checks `Hello.info.name` before authentication and subscription. On save,
+`--instance` also checks the name against your intended source.
+
+**Upgrade in order.** Follow the three-action update above. Include
+`control/backup-format.js` with the rest of `control/` and update `backup.mjs`.
+Refresh all readers, including hidden sources. Compile `VDO Push` before
+`VDO Sync`, and check that both still share the blocking queue with
+`Discord Voice Push`. An old Sync may supply a single uncorrelated replay
+for a pre-upgrade save. The CLI warns when that happens. Take a fresh copy
+with the new actions before relying on it. An uncorrelated reply can never
+authorize a restore. Retire old copies of the CLI and dock that lack these
+checks.
+
+**Check the destination.** A restore replaces the entire configuration,
+including the room password and the choice of dock or `director-min`. Read
+the preview and check the room, guest count and director before adding
+`--yes`. Old unversioned files have no trustworthy owner. Check their origin
+yourself before using `import-legacy`. The CLI reads UTF-8 or UTF-16 with a
+byte-order mark. A newer file or saved schema requires an update.
+
+- With a valid current configuration, the CLI writes a new
+  `pre-restore-<time>-<id>.json` in the backup directory, named for the
+  destination inside the file. It reads the file back before requesting
+  any replacement. A failed copy or intervening edit stops the operation.
+- With a confirmed empty store, a same-profile restore can proceed without
+  a previous copy. For a transfer or legacy import, save an initial
+  configuration on the destination first.
+- If the action explicitly reports invalid JSON, only a same-profile
+  `restore` can use `--without-recovery`. Preserve the damaged state separately
+  first. The waiver cannot override a missing reply or an unsupported schema.
+
+**Check the result.** A visible change can precede a failed save. On
+`NOT confirmed restored`, keep writers stopped and keep the recovery file.
+Reconnect to the named bot, save to a new file and compare the settings.
+To roll back, preview `node backup.mjs restore <recovery-file> --instance "Studio B"`
+with the actual destination name and endpoint. Repeat with `--yes` after
+checking. Verify the saved settings, then resume just the selected director
+and check the live cameras. See [the backup protocol](PROTOCOL.md#backup-reads-and-restores)
+for what the receipt proves.
 
 **Discord Bridge Start extras** (skip for webcam-only setups):
 1. Edit the `BUNDLE` const (it reads `C:\path\to\greenroom-guests\sidecar` until you do, and the

@@ -35,6 +35,7 @@ import { resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocket, WebSocketServer } from 'ws';
 import './tools/verify-role-slots.mjs';
+import { verifyRecovery } from './tools/verify-recovery.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const HTTP_PORT = Number(process.env.SB_HTTP_PORT) || 7475; // off the SB defaults so it coexists with a running SB
@@ -484,9 +485,10 @@ async function main() {
         scratchDirs.push(bkScratch);
         const bkRestore = await runNode(['backup.mjs', 'restore', bkFile, '--yes'], { SB_WS_PORT: String(objMock.wsPort), SB_WS_URL: objMock.url, GREENROOM_BACKUP_DIR: bkScratch });
         await rm(bkScratch, { recursive: true, force: true });
-        check('backup restore works against the old object format (the snapshot is back in the cache)',
-          bkRestore.code === 0 && /restored/.test(bkRestore.out) && (await stateOf(objMock)).vdo.room === 'testroom', bkRestore.out.trim().slice(0, 200));
-        check('…and says that the copy of the current config it saved first came through the old broadcast format', /OLD broadcast format/.test(bkRestore.out), bkRestore.out.trim().slice(0, 300));
+        check('an uncorrelated older VDO Sync cannot authorize a write to the saved config',
+          bkRestore.code !== 0 && /VDO Sync/.test(bkRestore.out) && (await stateOf(objMock)).vdo.room === 'CHANGED', bkRestore.out);
+        check('the pre-upgrade save identifies the source and warns that its replay is uncorrelated',
+          bk?.instance === 'greenroom-mock' && /uncorrelated/.test(bkSave.out));
         await rm(bkFile, { force: true });
 
         objP.events.drain();
@@ -516,15 +518,16 @@ async function main() {
         check('object mode: the Sync of that cache fails the same way, and the Discord replay never goes out (ONE try around both)',
           o5.type === 'vdo:error' && await rejects(objP.events.next(600, byType('discord:voice:update'), 'a discord replay')), JSON.stringify(o5).slice(0, 160));
         {
-          // Restoring a label the old VDO Push cannot broadcast: it caches first, then throws. The tool cannot know the push landed.
+          // A damaged old store also cannot authorize a recovery override.
           const oorSnap = resolve(__dirname, '.verify-backup-oor.json');
-          await writeFile(oorSnap, JSON.stringify({ kind: 'greenroom-vdo-backup', vdoninja: JSON.parse(labelled(OUT_OF_RANGE)) }));
+          await writeFile(oorSnap, JSON.stringify({ ...bk, vdoninja: JSON.parse(labelled(REWRITE_LABEL)) }));
           const scratchOor = await mkdtemp(resolve(tmpdir(), 'greenroom-bk3c-'));
           scratchDirs.push(scratchOor);
-          const rOor = await runNode(['backup.mjs', 'restore', oorSnap, '--yes', '--force'], { SB_WS_PORT: String(objMock.wsPort), SB_WS_URL: objMock.url, GREENROOM_BACKUP_DIR: scratchOor });
+          const rOor = await runNode(['backup.mjs', 'restore', oorSnap, '--yes', '--without-recovery'],
+            { SB_WS_PORT: String(objMock.wsPort), SB_WS_URL: objMock.url, GREENROOM_BACKUP_DIR: scratchOor });
           await rm(oorSnap, { force: true }); await rm(scratchOor, { recursive: true, force: true });
-          check('restore through an old action that caches and then fails to broadcast says NOT CONFIRMED (it may have saved), never "was NOT restored"',
-            rOor.code === 2 && /NOT confirmed/.test(rOor.out) && /may have saved|may or may not/i.test(rOor.out) && !/was NOT restored|config was NOT restored/.test(rOor.out), rOor.out.trim().slice(0, 400));
+          check('an unverified old action stops even a same-profile restore with a waived copy before the push',
+            rOor.code !== 0 && /VDO Sync/.test(rOor.out) && (await stateOf(objMock)).vdo.slots[0].label === OUT_OF_RANGE);
         }
         const bkBad = await runNode(['backup.mjs', 'save', bkFile], { SB_WS_PORT: String(objMock.wsPort), SB_WS_URL: objMock.url });
         check('backup save against the old wire with a saved label that makes the old VDO Sync throw: exits non-zero, shows the error, and tells the operator to carry on with the update and back up again afterwards',
@@ -1656,7 +1659,8 @@ async function main() {
       bridgeSrc.includes('shouldExitOnSbClose') && bridgeSrc.includes('SB_EXIT_GRACE_MS') && bridgeSrc.includes('armSbGoneTimer'));
     check('control.html: exit-on-SB-close toggle wired (exitOnSbClose set-setting)', ctrlBody.includes('exitOnSbClose'));
     check('control.html: config Export/Import wired (backup buttons + file input + envelope)',
-      ctrlBody.includes('btnCfgExport') && ctrlBody.includes('cfgImportFile') && ctrlBody.includes('greenroom-vdo-backup'));
+      ctrlBody.includes('btnCfgExport') && ctrlBody.includes('cfgImportFile') &&
+      ctrlBody.includes('backup-format.js') && ctrlBody.includes('GRBackup.envelope(') && ctrlBody.includes('GRBackup.inspect('));
 
     // ── 6c. fixtures and packaging (Sprint 19: GRN-47, 46, 45, 229) ─────────────
     console.log('\n[6c] Fixtures and packaging: no real-looking Discord IDs, the shot tool is offline, the packaging guards');
@@ -4038,7 +4042,7 @@ async function main() {
       && Number.isInteger(stampedAt) && Math.abs(stampedAt - Date.now()) < 60000 && VDO_PAYLOAD.slots.some((s) => s.streamID), JSON.stringify(afterState.vdo).slice(0, 300));
     const preRestore = (await readdir(bkDir)).filter((n) => /^pre-restore-.*\.json$/.test(n));
     let preState = null; try { preState = JSON.parse(await readFile(resolve(bkDir, preRestore[0]), 'utf8')); } catch { /* left null */ }
-    check('restore first wrote pre-restore-<time>.json (the state it was about to replace, room "CHANGED") into the snapshot folder, and nothing into backups/',
+    check('restore first wrote pre-restore-<time>-<id>.json (the state it was about to replace, room "CHANGED") into the snapshot folder, and nothing into backups/',
       preRestore.length === 1 && !!preState && preState.vdoninja && preState.vdoninja.room === 'CHANGED', JSON.stringify({ preRestore }));
     check('backup round-trip keeps the auto-add companions (autoAdd flag + ignore list)',
       afterState.vdo && afterState.vdo.directoryAutoAdd === true
@@ -4068,7 +4072,7 @@ async function main() {
     const roleSave = await runNode(['backup.mjs', 'save', roleFile], bkEnv);
     check('backup save keeps a zero reconnect window, saved roles, pins and output addresses without the current broadcast or its cameras',
       roleSave.code === 0 && cleanRoles(JSON.parse(await readFile(roleFile, 'utf8')).vdoninja), roleSave.out);
-    await writeFile(roleFile, JSON.stringify({ kind: 'greenroom-vdo-backup', vdoninja: roleState }));
+    await writeFile(roleFile, JSON.stringify({ ...saved, vdoninja: roleState }));
     const roleRestore = await runNode(['backup.mjs', 'restore', roleFile, '--yes'], bkEnv);
     check('backup restore strips temporary roles and live role cameras even from a hand-made file',
       roleRestore.code === 0 && cleanRoles((await (await fetch(`${BASE}/mock/state`)).json()).vdo), roleRestore.out);
@@ -4082,8 +4086,8 @@ async function main() {
     const newerSave = await runNode(['backup.mjs', 'save', roleFile, '--force'], bkEnv);
     check('save refuses a newer live schema before replacing an existing backup',
       newerSave.code !== 0 && /newer Greenroom/.test(newerSave.out) && await readFile(roleFile, 'utf8') === originalFile, newerSave.out);
-    const newerRestore = await runNode(['backup.mjs', 'restore', backupFile, '--yes', '--force'], bkEnv);
-    check('restore of a supported file cannot overwrite a newer live schema, even with --force',
+    const newerRestore = await runNode(['backup.mjs', 'restore', backupFile, '--yes', '--without-recovery'], bkEnv);
+    check('restore of a supported file cannot overwrite a newer live schema, even with --without-recovery',
       newerRestore.code !== 0 && /newer Greenroom/.test(newerRestore.out)
       && sameJson((await (await fetch(`${BASE}/mock/state`)).json()).vdo, newerState), newerRestore.out);
 
@@ -4306,7 +4310,7 @@ async function main() {
       const bk = (m, args, extra = {}) => runNode(['backup.mjs', ...args], goodEnv(m, extra));
       const seedState = { ...VDO_PAYLOAD, room: 'liveroom' };
       const stateRoom = async (m) => ((await (await fetch(m.base + '/mock/state')).json()).vdo || {}).room;
-      const snapshot = (over = {}) => ({ kind: 'greenroom-vdo-backup', savedAt: '2026-01-01T00:00:00.000Z', vdoninja: { ...VDO_PAYLOAD, ...over } });
+      const snapshot = (over = {}) => ({ kind: 'greenroom-vdo-backup', formatVersion: 2, instance: 'greenroom-mock', savedAt: '2026-01-01T00:00:00.000Z', vdoninja: { ...VDO_PAYLOAD, ...over } });
       const put = async (name, content) => { const p = resolve(bdir, name); await writeFile(p, content); return p; };
       // env: options for the mock at start; mode: a /mock/mode query applied AFTER the seeding push (so a push-refusing mock still holds a state)
       const fresh = async (env = {}, mode = '') => {
@@ -4331,11 +4335,11 @@ async function main() {
           ['an empty object {}', '{}', ['--yes']],
           ['a valid JSON object that is not a snapshot', '{"hello":"world"}', ['--yes']],
           ['a snapshot of a different kind', JSON.stringify({ kind: 'something-else', vdoninja: snapshot().vdoninja }), ['--yes']],
-          ['a raw payload with no kind, without --force', JSON.stringify(snapshot().vdoninja), ['--yes']],
+          ['a raw payload through ordinary restore', JSON.stringify(snapshot().vdoninja), ['--yes']],
           ['a room that is not text', JSON.stringify(snapshot({ room: 42 })), ['--yes']],
           ['slots that are not a list', JSON.stringify(snapshot({ slots: 'x' })), ['--yes'], /no slots list/],
-          ['a Discord ID written as a number (its digits are already rounded)', '{"kind":"greenroom-vdo-backup","vdoninja":' + JSON.stringify({ ...VDO_PAYLOAD, directory: [] }).replace('"discordUserId":""', '"discordUserId":123456789012345678') + '}', ['--yes']],
-          ['a Discord ID written as a number inside a directory entry', '{"kind":"greenroom-vdo-backup","vdoninja":' + JSON.stringify({ ...VDO_PAYLOAD, directory: [{ vdoLabel: 'A', discordUserId: '1', displayName: 'A', socials: [] }] }).replace('"discordUserId":"1"', '"discordUserId":123456789012345678') + '}', ['--yes']],
+          ['a Discord ID written as a number (its digits are already rounded)', '{"kind":"greenroom-vdo-backup","formatVersion":2,"instance":"greenroom-mock","vdoninja":' + JSON.stringify({ ...VDO_PAYLOAD, directory: [] }).replace('"discordUserId":""', '"discordUserId":123456789012345678') + '}', ['--yes']],
+          ['a Discord ID written as a number inside a directory entry', '{"kind":"greenroom-vdo-backup","formatVersion":2,"instance":"greenroom-mock","vdoninja":' + JSON.stringify({ ...VDO_PAYLOAD, directory: [{ vdoLabel: 'A', discordUserId: '1', displayName: 'A', socials: [] }] }).replace('"discordUserId":"1"', '"discordUserId":123456789012345678') + '}', ['--yes']],
           ['a slot entry that is not an object', JSON.stringify(snapshot({ slots: [null, ...VDO_PAYLOAD.slots.slice(1)] })), ['--yes']],
           ['a snapshot from a newer Greenroom', JSON.stringify(snapshot({ schemaVersion: 99 })), ['--yes']],
           ['a good snapshot, but no --yes', JSON.stringify(snapshot()), []],
@@ -4351,10 +4355,11 @@ async function main() {
         check('restore refuses each of ' + refusals.length + ' unsafe or unconfirmed inputs (exit non-zero, nothing pushed, the live vdo.state unchanged)', failed.length === 0, JSON.stringify(failed));
         const p2 = await put('forced.json', JSON.stringify(snapshot().vdoninja));
         const rf = await bk(mA, ['restore', p2, '--yes', '--force']);
-        check('…--force accepts a raw payload with no kind (and --yes still pushes it)', rf.code === 0 && (await stateRoom(mA)) === 'testroom', rf.out.trim().slice(0, 200));
+        check('--force is only for local saves and cannot turn a raw input into a restore', rf.code !== 0 &&
+          (await stateRoom(mA)) === 'liveroom' && !(await actionsOf(mA)).some((a) => a.name === 'VDO Push'), rf.out.trim().slice(0, 200));
       } finally { mA.child.kill(); }
 
-      // (b) a confirmed push: the ack is checked, the rebroadcast is matched, the old state is saved first
+      // (b) a confirmed push: the ack is checked, persisted storage is verified, the old state is saved first
       for (const [what, mode, want] of [['a VDO Push the server acks with status "error"', 'push=error', /refused|not found|error/i], ['a VDO Push that is acked but stores and broadcasts nothing', 'push=drop', /not confirmed|no rebroadcast|did not/i]]) {
         const m = await fresh({}, mode);
         try {
@@ -4377,8 +4382,8 @@ async function main() {
         } finally { m.child.kill(); }
       }
       {
-        // The current config is unreadable (VDO Sync answers vdo:error): nothing can be saved first, so --force is required, and the
-        // dry run says so. Replacing it is then allowed with --force, without a pre-restore copy.
+        // Only an invalid store with a correlated digest allows the explicit
+        // same-profile waiver. Neither --yes nor --force is such a choice.
         const m = await fresh();
         try {
           await fetch(m.base + '/mock/setcache', { method: 'POST', body: JSON.stringify({ vdo: '{"a":1,"a":2}' }) }).then((r) => r.arrayBuffer());
@@ -4387,11 +4392,14 @@ async function main() {
           const dry = await bk(m, ['restore', p]);
           const noForce = await bk(m, ['restore', p, '--yes']);
           const pushesBefore = (await actionsOf(m)).filter((a) => a.name === 'VDO Push').length;
-          check('restore over an UNREADABLE current config (VDO Sync answers vdo:error): the dry run says no copy can be saved, and --yes without --force is refused with nothing pushed',
-            /no copy|cannot be saved|--force/i.test(dry.out) && noForce.code !== 0 && /--force/.test(noForce.out) && pushesBefore === 0, JSON.stringify({ dry: dry.out.slice(0, 300), code: noForce.code, out: noForce.out.slice(0, 200), pushesBefore }));
           const forced = await bk(m, ['restore', p, '--yes', '--force']);
+          check('a dry run explains unreadable state and neither --yes nor --force alone can waive a copy',
+            /no copy/i.test(dry.out) && noForce.code !== 0 && /--without-recovery/.test(noForce.out) && pushesBefore === 0 &&
+            forced.code === 2 && !(await actionsOf(m)).some((a) => a.name === 'VDO Push'));
+          const waived = await bk(m, ['restore', p, '--yes', '--without-recovery']);
           const preAfter = (await readdir(bdir)).filter((n) => /^pre-restore-/.test(n)).length;
-          check('…with --force it proceeds (and says plainly that no copy of the current config was kept)', forced.code === 0 && (await stateRoom(m)) === 'testroom' && preAfter === preBefore && /no (current )?config could be saved|not saved|no copy/i.test(forced.out), JSON.stringify({ code: forced.code, out: forced.out.slice(0, 300) }));
+          check('the same-profile waiver permits replacing confirmed invalid JSON and clearly reports no copy',
+            waived.code === 0 && (await stateRoom(m)) === 'testroom' && preAfter === preBefore && /no copy/i.test(waived.out), waived.out);
         } finally { m.child.kill(); }
       }
       {
@@ -4436,7 +4444,7 @@ async function main() {
             /npm run backup:restore -- .*--yes/.test(dry2.out) && /npm .*(ate|took|swallow)/i.test(dry3.out) && dry2.code === 2, JSON.stringify({ dry2: dry2.out.slice(-260), dry3: dry3.out.slice(-260) }));
           const urlWord = await bk(m, ['restore', resolve(bdir, 'snap2.json'), 'ws://127.0.0.1:1/'], { npm_config_url: 'true' });
           check('npm\'s usual swallowed-URL case (--url ws://… leaves the URL as a stray word) is named as that, not as a word-count error', urlWord.code !== 0 && /-- --url/.test(urlWord.out) && !/exactly one file/.test(urlWord.out), urlWord.out.slice(0, 260));
-          const secret = await put('secret.json', '{"kind":"greenroom-vdo-backup","vdoninja":{"password":hunter2-secret}}');
+          const secret = await put('secret.json', '{"kind":"greenroom-vdo-backup","formatVersion":2,"instance":"greenroom-mock","vdoninja":{"password":hunter2-secret}}');
           const sec = await bk(m, ['restore', secret, '--yes']);
           check('a snapshot with a JSON syntax error never echoes a piece of the file (it may hold the room password) in the error', sec.code !== 0 && !/hunter2/.test(sec.out), sec.out.slice(0, 260));
           const t = await bk(m, ['save', resolve(bdir, 'target.json')]);
@@ -4477,6 +4485,7 @@ async function main() {
       await rm(bdir, { recursive: true, force: true });
     }
 
+    await verifyRecovery({ runNode, check });
     probe.close();
     producer.close();
   } catch (err) {

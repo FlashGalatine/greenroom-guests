@@ -12,6 +12,9 @@
 // "payload rejected, NOT cached: …" }, neither broadcast nor cached. A valid payload is
 // stored unchanged in a persisted global.
 //
+// The backup CLI instead supplies restoreId, expectedHash and restorePayload.
+// Its separate vdo:backup:result follows a read from the persisted store.
+//
 // HOW TO USE (docs/STREAMERBOT-SETUP.md has the full walkthrough):
 //   1. Streamer.bot -> Actions -> add an action named EXACTLY "VDO Push"
 //      (the name matters: the control pages DoAction { name: "VDO Push" }).
@@ -40,31 +43,86 @@ public class CPHInline
 {
     public bool Execute()
     {
+        string id = null;
         try
         {
-            string payload;
-            if (!CPH.TryGetArg("payload", out payload) || string.IsNullOrEmpty(payload))
+            string payload, restorePayload, expected;
+            bool ordinary = CPH.TryGetArg("payload", out payload);
+            bool restoring = CPH.TryGetArg("restoreId", out id);
+            bool hasState = CPH.TryGetArg("restorePayload", out restorePayload);
+            bool hasHash = CPH.TryGetArg("expectedHash", out expected);
+            if (restoring || hasState || hasHash)
             {
-                return Fail("VDO Push called without a 'payload' argument");
+                // Never send the ordinary payload argument for a CLI restore.
+                // An older action then refuses it instead of writing unguarded.
+                if (ordinary || !RequestId(id) || !hasState || !hasHash)
+                    return Fail("Incomplete or mixed restore arguments");
+                payload = restorePayload;
             }
+            if (string.IsNullOrEmpty(payload))
+                return Fail("VDO Push called without a 'payload' argument");
             payload = payload.Trim();
             string why = ObjectError(payload);
             if (why != null)
-            {
-                return Fail("payload rejected, NOT cached: " + why);
-            }
+                return restoring ? Receipt(id, "failed", null) : Fail("payload rejected, NOT cached: " + why);
+
+            // The three state actions share a blocking queue. If another edit
+            // landed after the CLI made its recovery copy, ask for a fresh one.
+            if (restoring && StateHash(CPH.GetGlobalVar<string>("vdo.state", true)) != expected)
+                return Receipt(id, "changed", null);
 
             CPH.WebsocketBroadcastJson("{\"type\":\"vdoninja:update\",\"vdoninjaJson\":" + JsonStr(payload) + "}");
             CPH.SetGlobalVar("vdo.state", payload, true); // true = persisted store
+            if (restoring)
+            {
+                // Still inside this action, before a director can re-resolve
+                // camera IDs. The first broadcast alone proves no storage.
+                string saved = CPH.GetGlobalVar<string>("vdo.state", true);
+                if (saved != payload) return Receipt(id, "failed", null);
+                return Receipt(id, "stored", StateHash(saved));
+            }
             CPH.LogInfo("[VDO Push] broadcast + cached (" + payload.Length + " bytes)");
             return true;
         }
         catch (Exception ex)
         {
+            if (RequestId(id)) return Receipt(id, "failed", null);
             CPH.LogWarn("[VDO Push] ERROR: " + ex);
             CPH.WebsocketBroadcastJson("{\"type\":\"vdo:error\",\"message\":" + JsonStr(ex.Message) + "}");
             return false;
         }
+    }
+
+    bool Receipt(string id, string result, string hash)
+    {
+        try
+        {
+            CPH.WebsocketBroadcastJson("{\"type\":\"vdo:backup:result\",\"restoreId\":" + JsonStr(id)
+                + ",\"result\":" + JsonStr(result) + (hash == null ? "" : ",\"stateHash\":" + JsonStr(hash)) + "}");
+            if (result != "stored") CPH.LogWarn("[VDO Push] Restore was not confirmed: " + result);
+            return result == "stored";
+        }
+        catch (Exception)
+        {
+            CPH.LogWarn("[VDO Push] Restore confirmation unavailable. Verify persisted state before retrying.");
+            return false;
+        }
+    }
+
+    // Backup request IDs correlate queue results. They are not credentials.
+    // Each standalone action must compute the digest over the original text.
+    static bool RequestId(string id)
+    {
+        if (id == null || id.Length != 32) return false;
+        foreach (char c in id)
+            if (!(c >= 'a' && c <= 'f') && !(c >= '0' && c <= '9')) return false;
+        return true;
+    }
+
+    static string StateHash(string state)
+    {
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+            return Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(state ?? "")));
     }
 
     bool Fail(string message)

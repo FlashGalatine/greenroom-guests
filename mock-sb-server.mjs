@@ -303,6 +303,34 @@ function updateData(kind, payload) {
 }
 function emitError(kind, message) { broadcastRaw(customEvent({ type: kind.err, message })); }
 
+// The CLI exchange is separate from the ordinary broadcasts. In object
+// mode, keep simulating old actions that know nothing about these fields.
+const stateHash = (text) => createHash('sha256').update(text || '').digest('base64');
+const backupId = (id) => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
+function backupRead(backupReadId, state) {
+  if (!backupId(backupReadId)) return 0;
+  const result = !state ? 'empty' : objectError(state) ? 'invalid' : 'state';
+  broadcastRaw(customEvent({ type: 'vdo:backup:read', backupReadId, result, stateHash: stateHash(state),
+    vdoninjaJson: result === 'state' ? state : undefined }));
+  return 1;
+}
+
+function restore({ restoreId, restorePayload, expectedHash, payload }) {
+  const kind = KINDS['VDO Push'];
+  if (payload !== undefined || !backupId(restoreId) || typeof restorePayload !== 'string' || typeof expectedHash !== 'string') {
+    emitError(kind, 'Incomplete or mixed restore arguments');
+    return;
+  }
+  const reply = (result) => broadcastRaw(customEvent({ type: 'vdo:backup:result', restoreId, result,
+    stateHash: result === 'stored' ? stateHash(caches.vdo) : undefined }));
+  const text = netTrim(restorePayload);
+  if (objectError(text)) { reply('failed'); return; }
+  if (stateHash(caches.vdo) !== expectedHash) { reply('changed'); return; }
+  broadcastRaw(customEvent(updateData(kind, text)));
+  caches.vdo = text;
+  reply('stored');
+}
+
 // A push action. Returns nothing; it caches and broadcasts the way the C# of the matching mode does.
 function push(name, args) {
   const kind = KINDS[name];
@@ -635,7 +663,10 @@ function onMessage(ws, raw) {
 
       if (name === 'VDO Push') {
         if (modes.push === 'drop') { console.log('[mock] VDO Push → acked and dropped (push=drop)'); return; }
-        push(name, args);
+        if (!WIRE_OBJECT && ['restoreId', 'restorePayload', 'expectedHash'].some((key) => key in args)) {
+          if (PUSH_DELAY_MS > 0) setTimeout(() => restore(args), PUSH_DELAY_MS);
+          else restore(args);
+        } else push(name, args);
         console.log('[mock] VDO Push → handled');
         return;
       }
@@ -648,7 +679,10 @@ function onMessage(ws, raw) {
         // Read at request time, broadcast SYNC_DELAY_MS later (the real action reads,
         // then broadcasts; a delay models a slow first sync).
         const snap = { vdo: caches.vdo, discord: caches.discord };
-        const replay = () => console.log(`[mock] VDO Sync → replayed ${syncReplay(snap)} cached blob(s)`);
+        const replay = () => {
+          if (!WIRE_OBJECT && 'backupReadId' in args) backupRead(args.backupReadId, snap.vdo);
+          else console.log(`[mock] VDO Sync → replayed ${syncReplay(snap)} cached blob(s)`);
+        };
         if (SYNC_DELAY_MS > 0) setTimeout(replay, SYNC_DELAY_MS); else replay();
         return;
       }

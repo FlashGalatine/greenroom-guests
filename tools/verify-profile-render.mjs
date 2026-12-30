@@ -71,6 +71,60 @@ export async function verifyProfileRender({ browser, base, newPage, check, sleep
     }
   }
 
+  // A backup travels outside localStorage. Check the file, and the socket
+  // that is still current when an asynchronous file picker finishes.
+  await withProfile(async (p, peer, sockets) => {
+    await until(async () => await room(p) === 'sampleA');
+    const dialogs = [];
+    p.on('dialog', async (d) => { dialogs.push([d.type(), d.message()]); await d.accept(); });
+    await p.evaluate(() => { window.obsstudio = { pluginVersion: 'test' }; });
+    await p.click('#btnCfgExport');
+    const saved = JSON.parse(await p.inputValue('#cfgExportText'));
+    check('GRN-245: the OBS export binds the exact Hello name without endpoint or socket password',
+      saved.formatVersion === 2 && saved.instance === 'Bot A' && !JSON.stringify(saved).includes('mock-password') &&
+      !JSON.stringify(saved).includes('127.0.0.1'));
+    const file = (v) => p.setInputFiles('#cfgImportFile', {
+      name: 'config.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(v)),
+    });
+    const state = baseConfig({ room: 'newroom' });
+    const valid = { kind: 'greenroom-vdo-backup', formatVersion: 2, instance: 'Bot A', vdoninja: state };
+    const wrong = [
+      { ...valid, instance: 'Bot B' }, { ...valid, instance: 'bot a' }, { ...valid, instance: '' },
+      { ...valid, formatVersion: 3 }, { ...valid, vdoninja: { ...state, slots: [null] } },
+      { kind: valid.kind, vdoninja: state }, state,
+    ];
+    for (const v of wrong) {
+      const n = dialogs.length;
+      await file(v);
+      await until(() => dialogs.length > n, 1000);
+    }
+    await sleep(120);
+    check('GRN-245: wrong, missing, newer, malformed and raw imports cannot replace this profile',
+      dialogs.length === wrong.length && dialogs.every(([kind]) => kind === 'alert') &&
+      await room(p) === 'sampleA' && pushes(sockets[0].requests).length === 0);
+    await file(valid);
+    await until(() => pushes(sockets[0].requests).length > 0, 1500);
+    check('GRN-245: named same-profile import asks once, shows the profile and sends once',
+      dialogs.at(-1)?.[0] === 'confirm' && dialogs.at(-1)[1].includes('Bot A') &&
+      pushes(sockets[0].requests).length === 1 && pushes(sockets[0].requests)[0].room === 'newroom');
+    await p.evaluate(() => {
+      const text = File.prototype.text;
+      File.prototype.text = async function () {
+        const value = await text.call(this);
+        return new Promise((res) => { window.finishFile = () => res(value); });
+      };
+    });
+    peer.reply = update(baseConfig({ room: 'after', rev: Date.now() + 60000 }));
+    await file(valid);
+    const reading = await until(() => p.evaluate(() => !!window.finishFile));
+    sockets[0].ws.close();
+    const back = await until(async () => sockets.length === 2 && await room(p) === 'after');
+    await p.evaluate(() => window.finishFile?.());
+    await until(() => dialogs.length > wrong.length + 1, 800);
+    check('GRN-245: a file selected on an earlier socket cannot apply after a reconnect',
+      reading && back && await room(p) === 'after' && !pushes(sockets[1]?.requests || []).length);
+  }, { password: true });
+
   await withProfile(async (p, peer, sockets) => {
     await until(async () => await room(p) === 'sampleA');
     Object.assign(peer, { name: 'Bot B', reply: update(baseConfig({ room: 'sampleB', rev: 500 })) });
