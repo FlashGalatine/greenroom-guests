@@ -87,6 +87,16 @@
   }
 
   // o: { now() → ms, writer }
+  // <vdo-order> Both served directories and the vendored reader use the
+  // same order. The parity test in verify.mjs guards this block.
+  function revisionOrder(rev, writer, highest, highestWriter) {
+    if (!rev) return 'legacy';
+    if (rev !== highest) return rev < highest ? 'stale' : 'newer';
+    if (writer === highestWriter) return 'same';
+    return writer < highestWriter ? 'stale' : 'newer';
+  }
+  // </vdo-order>
+
   function create(o) {
     const opts = o || {};
     const now = opts.now || (() => Date.now());
@@ -152,11 +162,8 @@
         // smaller writer id): such a frame, a replay say, is older than this page's state and is not adopted over it.
         const top = inflight.length ? Math.max(...inflight.map((e) => e.rev)) : 0;
         if (top && (rev < top || (rev === top && w < writer))) return { kind: 'stale', rev, writer: w };
-        if (rev < highest) return { kind: 'stale', rev, writer: w };
-        if (rev === highest) {
-          if (w === highestWriter) return { kind: 'same', rev, writer: w };
-          if (w < highestWriter) return { kind: 'stale', rev, writer: w };
-        }
+        const order = revisionOrder(rev, w, highest, highestWriter);
+        if (order !== 'newer') return { kind: order, rev, writer: w };
         highest = rev; highestWriter = w;
         return { kind: 'newer', rev, writer: w };
       },

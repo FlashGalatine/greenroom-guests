@@ -111,8 +111,10 @@ stale state back on the pages. Serialise the three:
 3. Restart Streamer.bot once and check that the queue is still **Blocking** and
    the three actions are still assigned to it.
 
-The queue orders the actions. The control pages drop a state older than the one they hold (the revision stamps,
-since 1.0.63), but the overlays do not, so this queue is what protects them from a stale replay.
+The queue orders the actions, including writes to storage. Current controls
+and displays reject older stamped VDO state. Legacy messages and voice
+updates can still arrive without revision stamps. Keep the blocking queue
+even with the [display checks](PROTOCOL.md#display-sessions).
 
 **Updating the three state actions: do it in this order.** The current `VDO Push`,
 `VDO Sync` and `Discord Voice Push` broadcast the state as an escaped string field
@@ -215,8 +217,9 @@ control page's per-slot **Open** button (the preview) costs one more stream whil
 
 `?sbport=<n>` (a development knob: it points a page at a Streamer.bot WebSocket on
 another port) accepts only a port number from 1 to 65535, and the host is always
-`127.0.0.1`. Anything else (text, `0`, `65536`, an `@`) is refused: the page shows
-"invalid ?sbport", does not connect, and does not fall back to 8080.
+`127.0.0.1`. Invalid values prevent a connection. The controls show a
+warning. Overlays remain offline and report `invalid ?sbport` in the
+browser console. No page retries an invalid value on the default port.
 
 ## Using the same address for more than one bot
 
@@ -235,8 +238,23 @@ Check the running bot and the URL if the warning persists. A pinned minimal
 director runs only when the saved setting designates it. The dock can still
 monitor the roster while the minimal director handles automatic updates.
 
+Set the same name on **each guest, nameplate and Discord roster**.
+For example, use `vdoninja-guest.html?role=commentator&seat=1&instance=Studio%20A`
+and `nameplate.html?role=commentator&seat=1&instance=Studio%20A` for a matching
+pair. Include the same `discordSlot` on both if needed. A dock configured
+with `instance` carries that setting into its camera and nameplate URLs.
+Existing OBS sources keep their saved addresses until you edit them.
+Update sources loaded in hidden scenes too. Refresh the browser cache
+after replacing the control and overlay folders.
+
+During a normal interruption, the webcam and its label stay together.
+Discord presence clears on disconnect. An explicit empty reply clears
+the guest display. A profile mismatch or refused subscription clears
+both feeds and leaves the source offline. Watch for the first valid
+replay from the intended bot before bringing the source on air.
+
 For a **single** installation, omitting `instance` keeps the original setup.
-The controls remember the first name until the page closes or reloads. A
+The pages remember the first name until the page closes or reloads. A
 passwordless first connection with no greeting can use the anonymous legacy
 mode. Use a pin for shared addresses. Always shut down the old controls,
 optional bridge and display sources before switching profiles. Reload all

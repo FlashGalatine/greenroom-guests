@@ -118,7 +118,7 @@ Stop sending updates on disconnect. Ignore callbacks and pending work from earli
 
 **Verified 30 December 2026** in [the profile regression suite](../tools/verify-profile-render.mjs). The controls use an exact `instance` match against `Hello.info.name` on each socket. The dock delivered the offline change once on return to A. B received no subscription, credential reply or action. A cleared store kept the director idle. The same-profile legacy replay recovered without a reload. [Setup and manual draft recovery](STREAMERBOT-SETUP.md#using-the-same-address-for-more-than-one-bot) cover the single-bot option.
 
-C22 and C30 passed with empty replies, cross-profile reloads, reversed case twins and identical labels with distinct IDs. Ambiguous edits remain available for manual review. C23 still belongs to Sprint 27. The guest displays and StreamKit bus need Sprint 24 before any rollout.
+C22 and C30 passed with empty replies, cross-profile reloads, reversed case twins and identical labels with distinct IDs. Ambiguous edits remain available for manual review. C23 still belongs to Sprint 27. Sprint 24 covers the guest displays and the StreamKit bus.
 
 ### Sprint 24 · Keep guest video and nameplates in sync
 
@@ -126,13 +126,13 @@ Land the Greenroom reader contract first. Open a separate NFC StreamKit PR for t
 
 #### GRN-240 · Clear stale pictures and names together · High
 
-[`overlay/panel-client-sb.js`](../overlay/panel-client-sb.js), [`overlay/nameplate-shared.js`](../overlay/nameplate-shared.js#L266-L279) and Interview consumers
+[`overlay/panel-client-sb.js`](../overlay/panel-client-sb.js), [original reader](https://github.com/FlashGalatine/greenroom-guests/blob/e907114f15979802a5271b6a5d418dfe53301c0d/overlay/nameplate-shared.js#L266-L279) and Interview consumers
 
 The guest, standalone nameplate and Interview page received `vdo:sync:empty` and kept prior state. In the full matrix all four camera URLs and 14 names survived the empty reply.
 
 Reset the displayed VDO state and remove obsolete frames on authoritative empty. Clear all feeds and pending renders on identity change. Keep the documented brief hold during an ordinary outage distinct from both cases.
 
-- [ ] Start occupied, disconnect briefly, recover, then send empty. Check the guest, standalone plate and every Interview placement. A valid replacement must render without a reload. Never carry voice across peers.
+- [x] Start occupied, disconnect briefly, recover, then send empty. Check the guest, standalone plate and every Interview placement. A valid replacement must render without a reload. Never carry voice across peers.
 
 #### GRN-241 · Order display updates by revision · Medium
 
@@ -142,7 +142,7 @@ After revision 107 cleared the cameras, 106 restored all four. At equal revision
 
 Share the revision comparison with readers. Reset it for a verified new session and define how an empty reply, a legacy message and a restore affect the comparison.
 
-- [ ] Deliver 107 then 106, both tie orders, duplicate frames and a legitimate lower starting revision after a reset. All surfaces must agree. Preserve the documented legacy path.
+- [x] Deliver 107 then 106, both tie orders, duplicate frames and a legitimate lower starting revision after a reset. All surfaces must agree. Preserve the documented legacy path.
 
 #### GRN-242 · Honor subscription refusal in StreamKit · Medium
 
@@ -152,7 +152,7 @@ On explicit subscription refusal the bus reported connected, requested both `VDO
 
 Validate the intended peer. Distinguish an open transport from an accepted subscription. Cancel the sync timer on refusal, mark offline, suppress actions and reconnect with bounded retries.
 
-- [ ] Try refusal, late denial, a missing acknowledgement, a delayed Hello and a successful retry. Check every consumer of the shared bus, including scoreboard. Preserve supported legacy behavior only for a verified peer.
+- [x] Try refusal, late denial, a missing acknowledgement, a delayed Hello and a successful retry. Check every consumer of the shared bus, including scoreboard. Preserve supported legacy behavior only for a verified peer.
 
 #### GRN-243 · Keep Interview plates aligned on malformed input · Medium
 
@@ -162,7 +162,15 @@ Malformed `vdoninjaJson` blanked all 14 Interview names while the four guest URL
 
 Validate each payload before replacing state. Ignore invalid data consistently and handle deliberate clearing separately. Update the shared source, vendor copy and generated pages together where applicable.
 
-- [ ] Mix old objects, escaped JSON strings, invalid JSON, invalid shapes, explicit empty and recovery. Verify names, socials and pictures stay paired through all five layouts.
+- [x] Mix old objects, escaped JSON strings, invalid JSON, invalid shapes, explicit empty and recovery. Verify names, socials and pictures stay paired through all five layouts.
+
+**Verified 30 December 2026** in [the Greenroom display tests](../tools/verify-display-render.mjs) and a separate StreamKit build based on `29ebe95`. The Edge and Chrome runs each covered four guest URLs and five Interview layouts with 14 plate positions. Each browser completed four accepted sessions with 36 `VDO Sync` and 20 `Scoreboard Push` requests. The wrong profile and the refused subscription received none. A normal reconnect retained the revision floor. Empty and a profile reset allowed a lower starting revision.
+
+A further test removed all role definitions while leaving numbered webcams populated. The four cameras went blank but all 14 names stayed visible. With the paired change, both readers use the same selector and all 14 names clear. An explicitly numbered source still works. A vacant role can still show a configured Discord user in voice.
+
+C3, C46, C47 and C61 were rechecked. Disconnect clears Discord presence even without a heartbeat. Clearing a guest also releases the avatar URL, speaking state and delayed picture retry. Departed roster members leave no pending retries. A replay with a heartbeat expires after three periods, measured from receipt when no age was sent. An old roster can briefly reappear during that interval. The current guest reader already uses a one-shot expiry timer. The [setup guide](STREAMERBOT-SETUP.md#using-the-same-address-for-more-than-one-bot) covers the source options and distinguishes console warnings from visible ones. See [display sessions](PROTOCOL.md#display-sessions) for ordering, malformed data and reset rules.
+
+The browser runs used synthetic media and state. Keep the blocking queue. Deploy the paired reader, generated pages and configured guest URLs together, then refresh hidden sources as well. The rollout, saved profile data and audio path remain in Sprint 30.
 
 ### Sprint 25 · Make recovery verifiable
 

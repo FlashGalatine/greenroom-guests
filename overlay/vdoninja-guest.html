@@ -25,7 +25,7 @@
   Directory) also gets a lower-third nameplate — display name + rotating social
   handles. No directory entry → no nameplate.
 
-  Config (URL params, since this is http-served): ?slot=N · ?sbport=<n> · ?sbdebug=1
+  Config (URL params, since this is http-served): ?slot=N · ?instance=<name> · ?sbport=<n> · ?sbpass=<password> · ?sbdebug=1
     ?nameplate=0             disable the lower-third (default on)
     ?nppos=bl|br|tl|tr       nameplate corner (default bl = bottom-left)
     ?npaccent=<name|R,G,B>   accent: cyan | magenta | neon-green | triplet
@@ -110,12 +110,23 @@
   let dpfpUserId = '';      // the user id currently shown (for onerror fallback)
   let dpfpWantUrl = '';     // the picture last asked for (a failed one is not asked for again on every update)
 
+  let avatarRetry;
+  function clearAvatar() {
+    clearTimeout(avatarRetry);
+    dpfp.hidden = true;
+    dpfp.classList.remove('speaking', 'no-blink');
+    dpfpUserId = '';
+    dpfpWantUrl = '';
+    dpfpImg.removeAttribute('src');
+  }
+
   // A missing/broken avatar image falls back to the user's default embed avatar, and the real one is tried again a minute later.
   dpfpImg.addEventListener('error', () => {
     if (!dpfpUserId) return;
     const fallback = defaultAvatar(dpfpUserId);
     if (dpfpImg.getAttribute('src') !== fallback) dpfpImg.src = fallback;
-    setTimeout(() => { dpfpWantUrl = ''; }, 60000);
+    clearTimeout(avatarRetry);
+    avatarRetry = setTimeout(() => { dpfpWantUrl = ''; }, 60000);
   });
 
   // The view URL is built by the shared helper (vdo-url.js): the password encoded the way vdo.ninja reads it, the saved flags
@@ -157,7 +168,7 @@
   }
 
   function renderWebcam(v, mine) {
-    dpfp.hidden = true;
+    if (dpfpUserId) clearAvatar();
     frame.style.display = 'block';
 
     const streamID = mine && mine.streamID ? String(mine.streamID) : '';
@@ -184,21 +195,18 @@
 
     const userId = String(mine.discordUserId ?? '').replace(/\D/g, '');
     const u = GRNameplate.voiceMember(voice, userId);
-    if (!u) {
-      dpfp.hidden = true;
-      dpfp.classList.remove('speaking');
-      dpfpUserId = '';
-      dpfpWantUrl = '';
-      dpfpImg.removeAttribute('src');
-      return;
-    }
+    if (!u) { clearAvatar(); return; }
 
+    if (dpfpUserId !== userId) clearAvatar();
     dpfp.hidden = false;
-    if (dpfpUserId !== userId) dpfpWantUrl = '';
     dpfpUserId = userId;
     // A member in the call may have no custom avatar.
     const avatarUrl = (typeof u.avatarUrl === 'string' && u.avatarUrl) || defaultAvatar(userId);
-    if (dpfpWantUrl !== avatarUrl) { dpfpWantUrl = avatarUrl; dpfpImg.src = avatarUrl; }
+    if (dpfpWantUrl !== avatarUrl) {
+      clearTimeout(avatarRetry);
+      dpfpWantUrl = avatarUrl;
+      dpfpImg.src = avatarUrl;
+    }
     dpfp.classList.toggle('speaking', !!u.speaking);
     // The shared blink setting (the roster's too): off means a steady glow.
     dpfp.classList.toggle('no-blink', voice.settings?.neonBlink === false);

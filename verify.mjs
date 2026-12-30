@@ -1380,6 +1380,20 @@ async function main() {
     const shimSrc = await readFile(resolve(__dirname, 'overlay', 'panel-client-sb.js'), 'utf8');
     const ctrlSrc = await readFile(resolve(__dirname, 'control', 'control.html'), 'utf8');
     const minSrc = await readFile(resolve(__dirname, 'control', 'director-min.html'), 'utf8');
+    // Streamer.bot maps control/ and overlay/ independently. Keep the
+    // socket and revision rules in sync without relying on a parent URL.
+    const pair = async (a, b, tag) => {
+      const block = async (file) => {
+        const src = (await readFile(resolve(__dirname, file), 'utf8')).replace(/\r\n/g, '\n');
+        const from = src.indexOf('// <' + tag + '>');
+        const end = src.indexOf('// </' + tag + '>', from);
+        return from >= 0 && end > from ? src.slice(from, end) : '';
+      };
+      const [left, right] = await Promise.all([block(a), block(b)]);
+      check('TRIPWIRE: matching ' + tag + ' in ' + a + ' and ' + b, !!left && left === right);
+    };
+    await pair('control/sb-socket.js', 'overlay/panel-client-sb.js', 'sb-profile');
+    await pair('control/vdo-rev.js', 'overlay/nameplate-shared.js', 'vdo-order');
     const blocks = [shimSrc, ctrlSrc, minSrc].map(blockOf);
     check('TRIPWIRE: the sb-conn helper block is present and identical in panel-client-sb.js, control.html and director-min.html',
       blocks.every(Boolean) && blocks[0] === blocks[1] && blocks[1] === blocks[2], blocks.map((b) => b && b.length).join(' / '));
