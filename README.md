@@ -199,6 +199,9 @@ roster is intentionally not snapshotted.
 
 ## Updating
 
+See the [Greenroom remediation plan](docs/REMEDIATION-PLAN.md) for the December 2026 audit,
+profile migration checks and proposed work. The steps below cover released versions.
+
 1. **Back up first** (Export config, or `npm run backup`), and read the CHANGELOG entries between your version and
    the new one: each lists what to copy, re-paste, restart or refresh.
 2. **Stop the bridge**: press **Stop bridge** in the control page's Discord section (a bridge from the release that added
